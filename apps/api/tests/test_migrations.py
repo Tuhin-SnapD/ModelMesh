@@ -1,0 +1,39 @@
+"""Tests for Alembic baseline migration integrity and offline SQL workflows."""
+
+from pathlib import Path
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+
+API_DIR = Path(__file__).resolve().parents[1]
+ALEMBIC_INI = API_DIR / "alembic.ini"
+
+
+def test_alembic_single_baseline_revision() -> None:
+    cfg = Config(str(ALEMBIC_INI))
+    script = ScriptDirectory.from_config(cfg)
+
+    heads = script.get_heads()
+    bases = script.get_bases()
+    revisions = list(script.walk_revisions())
+
+    assert heads == ["20261215_0001"]
+    assert bases == ["20261215_0001"]
+    assert len(revisions) == 1
+
+
+def test_alembic_offline_upgrade_and_downgrade_sql(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    upgrade_cfg = Config(str(ALEMBIC_INI))
+    command.upgrade(upgrade_cfg, "head", sql=True)
+    upgrade_sql = capsys.readouterr().out
+    assert "alembic_version" in upgrade_sql
+    assert "20261215_0001" in upgrade_sql
+
+    downgrade_cfg = Config(str(ALEMBIC_INI))
+    command.downgrade(downgrade_cfg, "20261215_0001:base", sql=True)
+    downgrade_sql = capsys.readouterr().out
+    assert "alembic_version" in downgrade_sql

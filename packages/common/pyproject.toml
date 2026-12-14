@@ -1,0 +1,19 @@
+[build-system]
+requires = ["hatchling>=1.27.0,<2.0.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "modelmesh-common"
+version = "0.1.0"
+description = "Shared core utilities for ModelMesh services"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "sqlalchemy[asyncio]==2.1.10",
+    "structlog==25.5.0",
+    "opentelemetry-api==1.46.1",
+    "opentelemetry-sdk==1.46.1",
+    "opentelemetry-exporter-otlp-proto-grpc==1.46.1",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/modelmesh_common"]

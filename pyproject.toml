@@ -1,0 +1,73 @@
+[project]
+name = "modelmesh-workspace"
+version = "0.1.0"
+description = "ModelMesh AI inference control plane monorepo workspace"
+requires-python = ">=3.13,<3.14"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest==8.4.2",
+    "pytest-asyncio==0.26.0",
+    "httpx==0.29.0",
+    "ruff==0.17.7",
+    "mypy==1.20.2",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = [
+    "apps/api",
+    "packages/common",
+]
+
+[tool.uv.sources]
+modelmesh-common = { workspace = true }
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = [
+    "apps/api/tests",
+    "packages/common/tests",
+]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+src = [
+    "apps/api/src",
+    "apps/api/tests",
+    "packages/common/src",
+    "packages/common/tests",
+]
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "F",
+    "I",
+    "B",
+    "UP",
+    "SIM",
+    "ASYNC",
+]
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+warn_unused_configs = true
+mypy_path = [
+    "apps/api/src",
+    "packages/common/src",
+]
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = [
+    "aiokafka.*",
+    "opentelemetry.*",
+]
+ignore_missing_imports = true
