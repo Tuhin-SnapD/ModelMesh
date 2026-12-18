@@ -1,6 +1,10 @@
 # ModelMesh
 
-ModelMesh is an independent, production-grade AI inference control plane.
+[![CI](https://github.com/Tuhin-SnapD/ModelMesh/actions/workflows/ci.yml/badge.svg)](https://github.com/Tuhin-SnapD/ModelMesh/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Status](https://img.shields.io/badge/status-milestone%200-orange.svg)](#repository-structure)
+
+ModelMesh is an AI inference control plane, built in the open from the platform layer up. It is early: what exists today is the scaffold, the compose stack, the observability wiring and CI - not a working inference plane.
 
 > **Current Status:** Milestone 0 (Platform & Observability Bootstrap). Business domain tables, provider adapters, and the Next.js dashboard UI are intentionally deferred to Milestone 1 and later.
 
