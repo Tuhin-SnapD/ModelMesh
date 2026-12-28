@@ -5,7 +5,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-modelmesh}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-modelmesh_dev_password}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_local_dev}
       POSTGRES_DB: ${POSTGRES_DB:-modelmesh}
     ports:
       - "${POSTGRES_PORT:-5433}:5432"
@@ -118,7 +118,7 @@ services:
     restart: unless-stopped
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin_dev_password}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-change_me_local_dev}
       GF_USERS_ALLOW_SIGN_UP: "false"
     volumes:
       - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
@@ -145,7 +145,7 @@ services:
       MODELMESH_LOG_JSON: "true"
       MODELMESH_HOST: 0.0.0.0
       MODELMESH_PORT: 8000
-      MODELMESH_DATABASE_URL: "postgresql+asyncpg://${POSTGRES_USER:-modelmesh}:${POSTGRES_PASSWORD:-modelmesh_dev_password}@postgres:5432/${POSTGRES_DB:-modelmesh}"
+      MODELMESH_DATABASE_URL: "postgresql+asyncpg://${POSTGRES_USER:-modelmesh}:${POSTGRES_PASSWORD:-change_me_local_dev}@postgres:5432/${POSTGRES_DB:-modelmesh}"
       MODELMESH_REDIS_URL: "redis://redis:6379/0"
       MODELMESH_KAFKA_BOOTSTRAP_SERVERS: "kafka:29092"
       MODELMESH_OTEL_ENABLED: "true"

@@ -1,6 +1,10 @@
 # ModelMesh
 
-**ModelMesh** is an independent, production-grade AI inference control plane and multi-provider LLM gateway. It sits between your applications and upstream model providers (OpenAI, Anthropic, Ollama) to enforce multi-tenant isolation, API key lifecycles, AES-256-GCM credential protection, intelligent routing (`cost`, `latency`, `balanced`, `priority`), circuit-breaker failover, Redis RPM/TPM rate limiting, exact USD budgets, immutable usage accounting, and full OpenTelemetry/Prometheus observability.
+[![CI](https://github.com/Tuhin-SnapD/ModelMesh/actions/workflows/ci.yml/badge.svg)](https://github.com/Tuhin-SnapD/ModelMesh/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Status](https://img.shields.io/badge/status-milestone%201-brightgreen.svg)](#repository-structure)
+
+**ModelMesh** is an independent AI inference control plane and multi-provider LLM gateway. It sits between your applications and upstream model providers (OpenAI, Anthropic, Ollama) to enforce multi-tenant isolation, API key lifecycles, AES-256-GCM credential protection, intelligent routing (`cost`, `latency`, `balanced`, `priority`), circuit-breaker failover, Redis RPM/TPM rate limiting, exact USD budgets, immutable usage accounting, and full OpenTelemetry/Prometheus observability.
 
 ![ModelMesh Control Plane Dashboard](docs/assets/dashboard-overview.png)
 
