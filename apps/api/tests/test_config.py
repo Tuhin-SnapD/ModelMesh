@@ -14,6 +14,11 @@ def test_settings_defaults() -> None:
     assert "@localhost:5433/modelmesh" in settings.database_url
     assert settings.redis_url.startswith("redis://")
     assert settings.kafka_bootstrap_servers == "localhost:9092"
+    assert settings.rate_limit_fail_open is False
+    assert settings.allow_private_provider_urls is False
+    assert settings.bootstrap_admin_token == ""
+    assert settings.api_key_pepper == ""
+    assert settings.encryption_key == ""
 
 
 def test_settings_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:

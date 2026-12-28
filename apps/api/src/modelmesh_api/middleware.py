@@ -26,6 +26,34 @@ HTTP_REQUEST_DURATION_SECONDS = Histogram(
     registry=METRICS_REGISTRY,
 )
 
+INFERENCE_REQUESTS_TOTAL = Counter(
+    "modelmesh_inference_requests_total",
+    "Total inference requests processed by ModelMesh",
+    labelnames=("provider_type", "routing_strategy", "status", "streaming"),
+    registry=METRICS_REGISTRY,
+)
+
+INFERENCE_TOKENS_TOTAL = Counter(
+    "modelmesh_inference_tokens_total",
+    "Total inference tokens accounted by ModelMesh",
+    labelnames=("provider_type", "token_type"),
+    registry=METRICS_REGISTRY,
+)
+
+PROVIDER_FAILOVERS_TOTAL = Counter(
+    "modelmesh_provider_failovers_total",
+    "Total upstream provider failover attempts",
+    labelnames=("provider_type",),
+    registry=METRICS_REGISTRY,
+)
+
+KAFKA_PUBLISH_FAILURES_TOTAL = Counter(
+    "modelmesh_kafka_publish_failures_total",
+    "Total failed Kafka event publish attempts",
+    labelnames=("topic",),
+    registry=METRICS_REGISTRY,
+)
+
 
 def _extract_request_id(scope: Scope) -> str:
     headers: list[tuple[bytes, bytes]] = list(scope.get("headers", []))

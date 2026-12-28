@@ -23,10 +23,12 @@ htmlcov/
 *.pem
 *.key
 
-# Node / Next.js (future dashboard)
+# Node / Next.js (dashboard)
 node_modules/
 .next/
 out/
+next-env.d.ts
+*.tsbuildinfo
 
 # IDEs & OS
 .vscode/

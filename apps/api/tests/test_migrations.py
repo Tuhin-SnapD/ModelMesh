@@ -19,9 +19,9 @@ def test_alembic_single_baseline_revision() -> None:
     bases = script.get_bases()
     revisions = list(script.walk_revisions())
 
-    assert heads == ["20261215_0001"]
+    assert heads == ["20261225_0002"]
     assert bases == ["20261215_0001"]
-    assert len(revisions) == 1
+    assert len(revisions) == 2
 
 
 def test_alembic_offline_upgrade_and_downgrade_sql(
@@ -31,9 +31,12 @@ def test_alembic_offline_upgrade_and_downgrade_sql(
     command.upgrade(upgrade_cfg, "head", sql=True)
     upgrade_sql = capsys.readouterr().out
     assert "alembic_version" in upgrade_sql
-    assert "20261215_0001" in upgrade_sql
+    assert "20261225_0002" in upgrade_sql
+    assert "CREATE TABLE organizations" in upgrade_sql
+    assert "CREATE TABLE usage_ledger" in upgrade_sql
 
     downgrade_cfg = Config(str(ALEMBIC_INI))
-    command.downgrade(downgrade_cfg, "20261215_0001:base", sql=True)
+    command.downgrade(downgrade_cfg, "20261225_0002:base", sql=True)
     downgrade_sql = capsys.readouterr().out
-    assert "alembic_version" in downgrade_sql
+    assert "DROP TABLE usage_ledger" in downgrade_sql
+    assert "DROP TABLE organizations" in downgrade_sql

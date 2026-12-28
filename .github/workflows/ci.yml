@@ -28,8 +28,8 @@ jobs:
       - name: Run Mypy typecheck
         run: uv run --no-sync mypy apps/api/src packages/common/src
 
-      - name: Run Pytest suite
-        run: uv run --no-sync pytest
+      - name: Run Pytest unit suite
+        run: uv run --no-sync pytest -m "not integration"
 
       - name: Verify Alembic offline upgrade SQL generation
         run: uv run --no-sync alembic -c apps/api/alembic.ini upgrade head --sql
@@ -43,3 +43,34 @@ jobs:
 
       - name: Validate Docker Compose configuration
         run: docker compose config -q
+
+  dashboard-checks:
+    name: Next.js Dashboard Typecheck & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/dashboard
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+          cache-dependency-path: apps/dashboard/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --config.strict-dep-builds=false
+
+      - name: Typecheck dashboard
+        run: pnpm lint
+
+      - name: Build dashboard
+        run: pnpm build

@@ -1,5 +1,12 @@
-# ModelMesh Dashboard (Reserved — Post-M0)
+# ModelMesh Control Plane Dashboard
 
-This directory reserves the Next.js dashboard application slot in the ModelMesh monorepo (`MM-ARCH-001`).
+Next.js App Router dashboard for ModelMesh (`apps/dashboard`), connecting to the FastAPI control plane (`apps/api`) via `/api/mesh/*`.
 
-Per Milestone 0 scope boundaries, no Next.js application pages, components, or API integrations are implemented in Milestone 0.
+## Development
+
+```powershell
+pnpm install --frozen-lockfile
+pnpm dev
+```
+
+Set `MODELMESH_API_URL` (defaults to `http://127.0.0.1:8000`) if the FastAPI server runs on another host or port.

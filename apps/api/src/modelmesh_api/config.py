@@ -86,6 +86,34 @@ class Settings(BaseSettings):
 
     readiness_timeout_seconds: float = Field(default=2.0, gt=0.1, le=30.0)
 
+    # M1 Security, Routing, Rate-Limiting & Kafka Settings
+    bootstrap_admin_token: str = Field(
+        default="",
+        description="Bootstrap platform admin Bearer token (empty disables bootstrap admin)",
+    )
+    api_key_pepper: str = Field(
+        default="",
+        description="HMAC-SHA256 pepper for API key hashing",
+    )
+    encryption_key: str = Field(
+        default="",
+        description="Base64-encoded 32-byte key for AES-256-GCM provider secret encryption",
+    )
+    rate_limit_fail_open: bool = Field(
+        default=False,
+        description="Fail open when Redis rate limiter is unavailable (default fail-closed)",
+    )
+    allow_private_provider_urls: bool = Field(
+        default=False,
+        description="Allow private/loopback provider base URLs (explicit opt-in)",
+    )
+    provider_timeout_seconds: float = Field(default=30.0, gt=0.5, le=300.0)
+    circuit_breaker_failure_threshold: int = Field(default=5, ge=1, le=100)
+    circuit_breaker_recovery_seconds: int = Field(default=30, ge=1, le=3600)
+    kafka_enabled: bool = Field(default=True)
+    kafka_requests_topic: str = Field(default="modelmesh.inference.requests.v1")
+    kafka_usage_topic: str = Field(default="modelmesh.usage.recorded.v1")
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
