@@ -222,6 +222,10 @@ class RoutingPolicy(TimestampMixin, Base):
             "max_failover_attempts >= 0 AND max_failover_attempts <= 5",
             name="max_failover_range",
         ),
+        CheckConstraint(
+            "cache_ttl_seconds > 0 AND cache_ttl_seconds <= 86400",
+            name="cache_ttl_range",
+        ),
         Index(
             "uq_routing_policy_org_pattern",
             "organization_id",
@@ -260,6 +264,8 @@ class RoutingPolicy(TimestampMixin, Base):
         nullable=False,
         default=lambda: {"cost": 0.45, "latency": 0.45, "error": 0.10},
     )
+    cache_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    cache_ttl_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=300)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
 
@@ -337,6 +343,14 @@ class UsageLedger(Base):
             "status IN ('succeeded', 'failed', 'rate_limited', 'budget_exceeded')",
             name="status_valid",
         ),
+        CheckConstraint(
+            "endpoint_type IN ('chat_completions', 'embeddings', 'responses')",
+            name="endpoint_type_valid",
+        ),
+        CheckConstraint(
+            "guardrail_action IN ('none', 'audit', 'redact', 'block')",
+            name="guardrail_action_valid",
+        ),
         CheckConstraint("prompt_tokens >= 0", name="prompt_tokens_non_negative"),
         CheckConstraint("completion_tokens >= 0", name="completion_tokens_non_negative"),
         CheckConstraint("total_tokens >= 0", name="total_tokens_non_negative"),
@@ -346,6 +360,12 @@ class UsageLedger(Base):
         CheckConstraint("failover_attempts >= 0", name="failover_attempts_non_negative"),
         Index("ix_usage_ledger_org_created", "organization_id", "created_at"),
         Index("ix_usage_ledger_org_team_created", "organization_id", "team_id", "created_at"),
+        Index(
+            "ix_usage_ledger_org_endpoint_created",
+            "organization_id",
+            "endpoint_type",
+            "created_at",
+        ),
         Index("ix_usage_ledger_key_created", "api_key_id", "created_at"),
     )
 
@@ -380,7 +400,12 @@ class UsageLedger(Base):
     requested_model: Mapped[str] = mapped_column(String(128), nullable=False)
     upstream_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
     routing_strategy: Mapped[str] = mapped_column(String(24), nullable=False)
+    endpoint_type: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="chat_completions"
+    )
     is_streaming: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    cache_hit: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    guardrail_action: Mapped[str] = mapped_column(String(16), nullable=False, default="none")
     status: Mapped[str] = mapped_column(String(24), nullable=False)
     http_status: Mapped[int] = mapped_column(Integer, nullable=False)
     prompt_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -400,3 +425,172 @@ class UsageLedger(Base):
         default=_utcnow,
         server_default=func.now(),
     )
+
+
+class GuardrailPolicy(TimestampMixin, Base):
+    """Per-organization or per-team deterministic prompt/output guardrail rules."""
+
+    __tablename__ = "guardrail_policies"
+    __table_args__ = (
+        CheckConstraint("mode IN ('audit', 'redact', 'block')", name="mode_valid"),
+        Index(
+            "uq_guardrail_policy_org_active",
+            "organization_id",
+            unique=True,
+            postgresql_where=text("team_id IS NULL AND is_active = true"),
+        ),
+        Index(
+            "uq_guardrail_policy_team_active",
+            "organization_id",
+            "team_id",
+            unique=True,
+            postgresql_where=text("team_id IS NOT NULL AND is_active = true"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    team_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("teams.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    mode: Mapped[str] = mapped_column(String(16), nullable=False, default="audit")
+    apply_to_output: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    rules_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class GuardrailEvent(Base):
+    """Append-only metadata audit record for triggered guardrail detectors."""
+
+    __tablename__ = "guardrail_events"
+    __table_args__ = (
+        CheckConstraint("direction IN ('input', 'output')", name="direction_valid"),
+        CheckConstraint("action_taken IN ('audit', 'redact', 'block')", name="action_taken_valid"),
+        CheckConstraint("match_count >= 1", name="match_count_positive"),
+        Index("ix_guardrail_events_org_created", "organization_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    request_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    team_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("teams.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    policy_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("guardrail_policies.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    direction: Mapped[str] = mapped_column(String(16), nullable=False)
+    rule_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    action_taken: Mapped[str] = mapped_column(String(16), nullable=False)
+    match_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=_utcnow,
+        server_default=func.now(),
+    )
+
+
+class WebhookEndpoint(TimestampMixin, Base):
+    """Tenant-owned signed webhook endpoint configuration."""
+
+    __tablename__ = "webhook_endpoints"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "name"),
+        Index("ix_webhook_endpoints_org_enabled", "organization_id", "is_enabled"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    url: Mapped[str] = mapped_column(String(512), nullable=False)
+    encrypted_secret: Mapped[str] = mapped_column(Text, nullable=False)
+    subscribed_events: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class BudgetAlertState(Base):
+    """Deduplication marker ensuring at-most-once alert emission per budget window."""
+
+    __tablename__ = "budget_alert_states"
+    __table_args__ = (
+        CheckConstraint("alert_level IN ('threshold', 'exhausted')", name="alert_level_valid"),
+        UniqueConstraint("budget_id", "period_start", "alert_level"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    budget_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("budgets.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    alert_level: Mapped[str] = mapped_column(String(24), nullable=False)
+    triggered_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=_utcnow,
+        server_default=func.now(),
+    )
+
+
+class WebhookDelivery(TimestampMixin, Base):
+    """Persisted webhook delivery outbox with bounded retries and idempotency."""
+
+    __tablename__ = "webhook_deliveries"
+    __table_args__ = (
+        CheckConstraint("status IN ('pending', 'succeeded', 'failed')", name="status_valid"),
+        CheckConstraint("attempts >= 0", name="attempts_non_negative"),
+        CheckConstraint("max_attempts >= 1", name="max_attempts_positive"),
+        UniqueConstraint("webhook_endpoint_id", "idempotency_key"),
+        Index("ix_webhook_deliveries_org_created", "organization_id", "created_at"),
+        Index(
+            "ix_webhook_deliveries_pending",
+            "status",
+            "next_attempt_at",
+            postgresql_where=text("status = 'pending'"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    webhook_endpoint_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("webhook_endpoints.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

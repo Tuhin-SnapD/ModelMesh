@@ -113,6 +113,21 @@ class Settings(BaseSettings):
     kafka_enabled: bool = Field(default=True)
     kafka_requests_topic: str = Field(default="modelmesh.inference.requests.v1")
     kafka_usage_topic: str = Field(default="modelmesh.usage.recorded.v1")
+    kafka_guardrails_topic: str = Field(default="modelmesh.guardrail.events.v1")
+
+    # M2 Cache, Embeddings & Webhook Outbox Settings
+    cache_enabled: bool = Field(
+        default=True,
+        description="Enable Redis exact-match inference cache when routing policy opts in",
+    )
+    cache_default_ttl_seconds: int = Field(default=300, ge=1, le=86400)
+    max_embedding_batch_size: int = Field(default=64, ge=1, le=2048)
+    webhook_enabled: bool = Field(default=True)
+    webhook_timeout_seconds: float = Field(default=5.0, gt=0.5, le=60.0)
+    webhook_max_concurrency: int = Field(default=5, ge=1, le=50)
+    webhook_max_attempts: int = Field(default=3, ge=1, le=10)
+    webhook_retry_base_seconds: float = Field(default=2.0, gt=0.1, le=300.0)
+    webhook_poll_interval_seconds: float = Field(default=2.0, gt=0.2, le=60.0)
 
 
 @lru_cache(maxsize=1)

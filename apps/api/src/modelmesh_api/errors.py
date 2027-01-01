@@ -45,6 +45,21 @@ class BadRequestError(ModelMeshError):
         )
 
 
+class GuardrailViolationError(BadRequestError):
+    def __init__(
+        self,
+        message: str = "Request blocked by active guardrail policy.",
+        *,
+        rule_codes: list[str] | None = None,
+    ) -> None:
+        detail = (
+            f"{message} Triggered rules: {', '.join(rule_codes)}."
+            if rule_codes
+            else message
+        )
+        super().__init__(detail, code="guardrail_violation", param="input")
+
+
 class AuthenticationError(ModelMeshError):
     def __init__(
         self,

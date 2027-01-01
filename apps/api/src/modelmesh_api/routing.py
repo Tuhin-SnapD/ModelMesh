@@ -9,6 +9,31 @@ from modelmesh_api.orm import ModelCatalog, Provider
 from modelmesh_api.resilience import CircuitSnapshot
 
 RoutingStrategy = Literal["cost", "latency", "balanced", "priority"]
+EndpointCapability = Literal["chat", "embeddings", "responses"]
+
+
+def filter_by_endpoint_capability(
+    items: list[tuple[ModelCatalog, Provider]],
+    endpoint: EndpointCapability,
+) -> list[tuple[ModelCatalog, Provider]]:
+    """Filter candidate models by endpoint capability BEFORE provider ranking/dispatch."""
+    compatible: list[tuple[ModelCatalog, Provider]] = []
+    for model, provider in items:
+        raw_endpoints = (model.capabilities or {}).get("endpoints")
+        declared = (
+            [str(e) for e in raw_endpoints]
+            if isinstance(raw_endpoints, list) and len(raw_endpoints) > 0
+            else None
+        )
+        if endpoint == "embeddings":
+            if provider.provider_type not in ("openai", "ollama"):
+                continue
+            if declared is not None and "embeddings" not in declared:
+                continue
+        elif declared is not None and endpoint not in declared:
+            continue
+        compatible.append((model, provider))
+    return compatible
 
 
 @dataclass(frozen=True, slots=True)

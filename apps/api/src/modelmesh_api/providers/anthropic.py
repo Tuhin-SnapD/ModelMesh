@@ -15,9 +15,14 @@ from modelmesh_api.providers.base import (
     normalize_finish_reason,
 )
 from modelmesh_api.providers.schemas import (
+    NonRetryableAdapterError,
     NormalizedChatChunk,
     NormalizedChatRequest,
     NormalizedChatResponse,
+    NormalizedEmbeddingRequest,
+    NormalizedEmbeddingResponse,
+    NormalizedMessage,
+    NormalizedResponsesRequest,
     NormalizedUsage,
     ResolvedProvider,
     RetryableAdapterError,
@@ -192,3 +197,43 @@ class AnthropicAdapter:
             raise RetryableAdapterError(
                 f"Malformed stream event from Anthropic provider '{provider.name}'."
             ) from exc
+
+    async def create_embeddings(
+        self,
+        request: NormalizedEmbeddingRequest,
+        provider: ResolvedProvider,
+    ) -> NormalizedEmbeddingResponse:
+        raise NonRetryableAdapterError(
+            f"Provider '{provider.name}' (anthropic) does not support /v1/embeddings.",
+            status_code=400,
+            code="model_capability_unsupported",
+        )
+
+    def _to_chat_request(self, request: NormalizedResponsesRequest) -> NormalizedChatRequest:
+        msgs: list[NormalizedMessage] = []
+        if request.instructions:
+            msgs.append(NormalizedMessage(role="system", content=request.instructions))
+        msgs.extend(request.messages)
+        return NormalizedChatRequest(
+            model=request.model,
+            messages=msgs,
+            temperature=request.temperature,
+            max_tokens=request.max_output_tokens,
+            top_p=request.top_p,
+            stream=request.stream,
+            include_usage=True,
+        )
+
+    async def create_response(
+        self,
+        request: NormalizedResponsesRequest,
+        provider: ResolvedProvider,
+    ) -> NormalizedChatResponse:
+        return await self.chat_completion(self._to_chat_request(request), provider)
+
+    def stream_response(
+        self,
+        request: NormalizedResponsesRequest,
+        provider: ResolvedProvider,
+    ) -> AsyncIterator[NormalizedChatChunk]:
+        return self.stream_chat_completion(self._to_chat_request(request), provider)

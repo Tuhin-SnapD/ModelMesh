@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
   AlertTriangle,
+  Bell,
   CheckCircle2,
   Copy,
   Cpu,
@@ -16,6 +17,7 @@ import {
   RefreshCw,
   RotateCw,
   Server,
+  Shield,
   ShieldCheck,
   Sliders,
   Trash2,
@@ -26,6 +28,8 @@ import { ApiRequestError, meshFetch } from "@/lib/client";
 import type {
   ApiKeyItem,
   BudgetItem,
+  GuardrailEventItem,
+  GuardrailPolicyItem,
   HealthReadyResponse,
   ModelRoute,
   Organization,
@@ -33,9 +37,11 @@ import type {
   RoutingPolicy,
   Team,
   UsageLedgerItem,
+  WebhookDeliveryItem,
+  WebhookEndpointItem,
 } from "@/lib/types";
 
-type TabId = "overview" | "playground" | "providers" | "routing" | "keys";
+type TabId = "overview" | "playground" | "providers" | "routing" | "guardrails" | "keys";
 
 function formatUsd(val: string | number): string {
   const num = typeof val === "string" ? parseFloat(val) : val;
@@ -79,10 +85,15 @@ export default function ControlPlaneApp() {
   const [budgets, setBudgets] = useState<BudgetItem[]>([]);
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([]);
   const [usage, setUsage] = useState<UsageLedgerItem[]>([]);
+  const [guardrails, setGuardrails] = useState<GuardrailPolicyItem[]>([]);
+  const [guardrailEvents, setGuardrailEvents] = useState<GuardrailEventItem[]>([]);
+  const [webhooks, setWebhooks] = useState<WebhookEndpointItem[]>([]);
+  const [webhookDeliveries, setWebhookDeliveries] = useState<WebhookDeliveryItem[]>([]);
 
   const [loading, setLoading] = useState<boolean>(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [revealedKey, setRevealedKey] = useState<string | null>(null);
+  const [revealedWebhookSecret, setRevealedWebhookSecret] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // Forms
@@ -110,6 +121,22 @@ export default function ControlPlaneApp() {
   );
   const [polFallback, setPolFallback] = useState(true);
   const [polMaxFailovers, setPolMaxFailovers] = useState("2");
+  const [polCacheEnabled, setPolCacheEnabled] = useState(false);
+  const [polCacheTtl, setPolCacheTtl] = useState("300");
+
+  // Guardrails & Webhooks forms
+  const [grName, setGrName] = useState("org-pii-protection");
+  const [grMode, setGrMode] = useState<"audit" | "redact" | "block">("redact");
+  const [grApplyOutput, setGrApplyOutput] = useState(false);
+  const [grBlockedTerms, setGrBlockedTerms] = useState("");
+  const [grPiiEmail, setGrPiiEmail] = useState(true);
+  const [grPiiSsn, setGrPiiSsn] = useState(true);
+  const [grPiiCard, setGrPiiCard] = useState(true);
+  const [grSecretLeak, setGrSecretLeak] = useState(true);
+
+  const [whName, setWhName] = useState("");
+  const [whUrl, setWhUrl] = useState("https://hooks.example.com/modelmesh");
+  const [whEvents, setWhEvents] = useState("budget.threshold_reached,budget.exhausted,circuit.opened,guardrail.blocked");
 
   const [budScope, setBudScope] = useState<"organization" | "team">("organization");
   const [budTeamId, setBudTeamId] = useState("");
@@ -123,9 +150,13 @@ export default function ControlPlaneApp() {
   const [keyTpm, setKeyTpm] = useState("250000");
 
   // Playground state
+  const [pgMode, setPgMode] = useState<"chat_completions" | "responses" | "embeddings">(
+    "chat_completions",
+  );
   const [pgModel, setPgModel] = useState("");
   const [pgStrategy, setPgStrategy] = useState<string>("");
   const [pgStream, setPgStream] = useState<boolean>(true);
+  const [pgCacheBypass, setPgCacheBypass] = useState<boolean>(false);
   const [pgSystem, setPgSystem] = useState("You are a concise production assistant.");
   const [pgPrompt, setPgPrompt] = useState("Summarize why multi-provider failover matters in 2 sentences.");
   const [pgOutput, setPgOutput] = useState<string>("");
@@ -133,6 +164,8 @@ export default function ControlPlaneApp() {
   const [pgMeta, setPgMeta] = useState<{
     provider?: string;
     requestId?: string;
+    cacheStatus?: string;
+    guardrailAction?: string;
     remReq?: string;
     remTok?: string;
     status?: number;
@@ -213,20 +246,45 @@ export default function ControlPlaneApp() {
 
         const q = activeOrg ? `?organization_id=${encodeURIComponent(activeOrg)}` : "";
 
-        const [pList, mList, polList, bList, kList, uList, tList] = await Promise.all([
-          meshFetch<ProviderItem[]>(`v1/admin/providers${q}`, { token: tok }),
-          meshFetch<ModelRoute[]>(`v1/admin/models${q}`, { token: tok }),
-          meshFetch<RoutingPolicy[]>(`v1/admin/routing-policies${q}`, { token: tok }),
-          meshFetch<BudgetItem[]>(`v1/admin/budgets${q}`, { token: tok }),
-          meshFetch<ApiKeyItem[]>(`v1/admin/api-keys${q}`, { token: tok }),
-          meshFetch<UsageLedgerItem[]>(
-            `v1/admin/usage${q}${q ? "&" : "?"}limit=50`,
-            { token: tok },
-          ),
-          activeOrg
-            ? meshFetch<Team[]>(`v1/admin/organizations/${activeOrg}/teams`, { token: tok })
-            : Promise.resolve([] as Team[]),
-        ]);
+        const [pList, mList, polList, bList, kList, uList, tList, grList, grEvList, whList, whDelList] =
+          await Promise.all([
+            meshFetch<ProviderItem[]>(`v1/admin/providers${q}`, { token: tok }),
+            meshFetch<ModelRoute[]>(`v1/admin/models${q}`, { token: tok }),
+            meshFetch<RoutingPolicy[]>(`v1/admin/routing-policies${q}`, { token: tok }),
+            meshFetch<BudgetItem[]>(`v1/admin/budgets${q}`, { token: tok }),
+            meshFetch<ApiKeyItem[]>(`v1/admin/api-keys${q}`, { token: tok }),
+            meshFetch<UsageLedgerItem[]>(
+              `v1/admin/usage${q}${q ? "&" : "?"}limit=50`,
+              { token: tok },
+            ),
+            activeOrg
+              ? meshFetch<Team[]>(`v1/admin/organizations/${activeOrg}/teams`, { token: tok })
+              : Promise.resolve([] as Team[]),
+            activeOrg
+              ? meshFetch<GuardrailPolicyItem[]>(
+                  `v1/admin/organizations/${activeOrg}/guardrails`,
+                  { token: tok },
+                )
+              : Promise.resolve([] as GuardrailPolicyItem[]),
+            activeOrg
+              ? meshFetch<GuardrailEventItem[]>(
+                  `v1/admin/organizations/${activeOrg}/guardrail-events?limit=25`,
+                  { token: tok },
+                )
+              : Promise.resolve([] as GuardrailEventItem[]),
+            activeOrg
+              ? meshFetch<WebhookEndpointItem[]>(
+                  `v1/admin/organizations/${activeOrg}/webhooks`,
+                  { token: tok },
+                )
+              : Promise.resolve([] as WebhookEndpointItem[]),
+            activeOrg
+              ? meshFetch<WebhookDeliveryItem[]>(
+                  `v1/admin/organizations/${activeOrg}/webhook-deliveries?limit=25`,
+                  { token: tok },
+                )
+              : Promise.resolve([] as WebhookDeliveryItem[]),
+          ]);
 
         setProviders(pList);
         setModels(mList);
@@ -235,6 +293,10 @@ export default function ControlPlaneApp() {
         setApiKeys(kList);
         setUsage(uList);
         setTeams(tList);
+        setGuardrails(grList);
+        setGuardrailEvents(grEvList);
+        setWebhooks(whList);
+        setWebhookDeliveries(whDelList);
 
         if (!modProvId && pList[0]) setModProvId(pList[0].id);
         if (!pgModel && mList[0]) setPgModel(mList[0].public_model);
@@ -285,7 +347,21 @@ export default function ControlPlaneApp() {
     const avgLatency =
       total > 0 ? Math.round(usage.reduce((acc, u) => acc + u.latency_ms, 0) / total) : 0;
     const successRate = total > 0 ? ((succeeded / total) * 100).toFixed(1) : "100.0";
-    return { total, succeeded, failovers, tokens, totalCost, avgLatency, successRate };
+    const cacheHits = usage.filter((u) => u.cache_hit).length;
+    const cacheHitRate = total > 0 ? ((cacheHits / total) * 100).toFixed(1) : "0.0";
+    const guardrailHits = usage.filter((u) => u.guardrail_action && u.guardrail_action !== "none").length;
+    return {
+      total,
+      succeeded,
+      failovers,
+      tokens,
+      totalCost,
+      avgLatency,
+      successRate,
+      cacheHits,
+      cacheHitRate,
+      guardrailHits,
+    };
   }, [usage]);
 
   const filteredUsage = useMemo(() => {
@@ -418,11 +494,115 @@ export default function ControlPlaneApp() {
           strategy: polStrategy,
           fallback_enabled: polFallback,
           max_failover_attempts: parseInt(polMaxFailovers, 10) || 0,
+          cache_enabled: polCacheEnabled,
+          cache_ttl_seconds: parseInt(polCacheTtl, 10) || 300,
         },
       });
       await refreshControlPlane(adminToken);
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : "Save routing policy failed");
+    }
+  };
+
+  const handleCreateGuardrail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedOrgId) return;
+    try {
+      const blockedTerms = grBlockedTerms
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      await meshFetch<GuardrailPolicyItem>(
+        `v1/admin/organizations/${selectedOrgId}/guardrails`,
+        {
+          method: "POST",
+          token: adminToken,
+          body: {
+            name: grName.trim(),
+            mode: grMode,
+            apply_to_output: grApplyOutput,
+            rules_json: {
+              pii_email: grPiiEmail,
+              pii_ssn: grPiiSsn,
+              pii_credit_card: grPiiCard,
+              secret_leak: grSecretLeak,
+              blocked_terms: blockedTerms,
+            },
+          },
+        },
+      );
+      await refreshControlPlane(adminToken);
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : "Create guardrail policy failed");
+    }
+  };
+
+  const handleDeleteGuardrail = async (policyId: string) => {
+    if (!selectedOrgId) return;
+    try {
+      await meshFetch<void>(
+        `v1/admin/organizations/${selectedOrgId}/guardrails/${policyId}`,
+        { method: "DELETE", token: adminToken },
+      );
+      await refreshControlPlane(adminToken);
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : "Delete guardrail failed");
+    }
+  };
+
+  const handleCreateWebhook = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedOrgId) return;
+    try {
+      const events = whEvents
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const created = await meshFetch<WebhookEndpointItem>(
+        `v1/admin/organizations/${selectedOrgId}/webhooks`,
+        {
+          method: "POST",
+          token: adminToken,
+          body: {
+            name: whName.trim(),
+            url: whUrl.trim(),
+            subscribed_events: events,
+          },
+        },
+      );
+      setWhName("");
+      if (created.signing_secret) {
+        setRevealedWebhookSecret(created.signing_secret);
+      }
+      await refreshControlPlane(adminToken);
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : "Create webhook failed");
+    }
+  };
+
+  const handleDeleteWebhook = async (webhookId: string) => {
+    if (!selectedOrgId) return;
+    try {
+      await meshFetch<void>(
+        `v1/admin/organizations/${selectedOrgId}/webhooks/${webhookId}`,
+        { method: "DELETE", token: adminToken },
+      );
+      await refreshControlPlane(adminToken);
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : "Delete webhook failed");
+    }
+  };
+
+  const handleTestWebhook = async (webhookId: string) => {
+    if (!selectedOrgId) return;
+    try {
+      await meshFetch(
+        `v1/admin/organizations/${selectedOrgId}/webhooks/${webhookId}/test`,
+        { method: "POST", token: adminToken },
+      );
+      await refreshControlPlane(adminToken);
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : "Trigger webhook test failed");
     }
   };
 
@@ -527,26 +707,52 @@ export default function ControlPlaneApp() {
       if (pgStrategy) {
         headers["X-ModelMesh-Routing-Strategy"] = pgStrategy;
       }
+      if (pgCacheBypass) {
+        headers["X-ModelMesh-Cache"] = "bypass";
+      }
 
-      const messages = [
-        ...(pgSystem.trim() ? [{ role: "system", content: pgSystem.trim() }] : []),
-        { role: "user", content: pgPrompt.trim() },
-      ];
+      const useStream = pgMode !== "embeddings" && pgStream;
+      let endpoint = "/api/mesh/v1/chat/completions";
+      let reqBody: Record<string, unknown>;
 
-      const res = await fetch("/api/mesh/v1/chat/completions", {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
+      if (pgMode === "embeddings") {
+        endpoint = "/api/mesh/v1/embeddings";
+        reqBody = {
+          model: pgModel,
+          input: pgPrompt.trim(),
+        };
+      } else if (pgMode === "responses") {
+        endpoint = "/api/mesh/v1/responses";
+        reqBody = {
+          model: pgModel,
+          input: pgPrompt.trim(),
+          ...(pgSystem.trim() ? { instructions: pgSystem.trim() } : {}),
+          stream: useStream,
+        };
+      } else {
+        const messages = [
+          ...(pgSystem.trim() ? [{ role: "system", content: pgSystem.trim() }] : []),
+          { role: "user", content: pgPrompt.trim() },
+        ];
+        reqBody = {
           model: pgModel,
           messages,
-          stream: pgStream,
-          ...(pgStream ? { stream_options: { include_usage: true } } : {}),
-        }),
+          stream: useStream,
+          ...(useStream ? { stream_options: { include_usage: true } } : {}),
+        };
+      }
+
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(reqBody),
       });
 
       const metaBase = {
         provider: res.headers.get("x-modelmesh-provider") || undefined,
         requestId: res.headers.get("x-request-id") || undefined,
+        cacheStatus: res.headers.get("x-modelmesh-cache-status") || undefined,
+        guardrailAction: res.headers.get("x-modelmesh-guardrail-action") || undefined,
         remReq: res.headers.get("x-ratelimit-remaining-requests") || undefined,
         remTok: res.headers.get("x-ratelimit-remaining-tokens") || undefined,
         status: res.status,
@@ -559,14 +765,32 @@ export default function ControlPlaneApp() {
         return;
       }
 
-      if (!pgStream) {
+      if (!useStream) {
         const json = await res.json();
+        const rawUsage = json.usage || {};
+        const normUsage =
+          rawUsage.prompt_tokens !== undefined || rawUsage.input_tokens !== undefined
+            ? {
+                prompt_tokens: rawUsage.prompt_tokens ?? rawUsage.input_tokens ?? 0,
+                completion_tokens: rawUsage.completion_tokens ?? rawUsage.output_tokens ?? 0,
+                total_tokens: rawUsage.total_tokens ?? 0,
+              }
+            : undefined;
         setPgMeta({
           ...metaBase,
           latencyMs: Math.round(performance.now() - t0),
-          usage: json.usage,
+          usage: normUsage,
         });
-        setPgOutput(json.choices?.[0]?.message?.content || "");
+        if (pgMode === "embeddings") {
+          const vec = json.data?.[0]?.embedding || [];
+          setPgOutput(
+            `Embedding dimensions: ${Array.isArray(vec) ? vec.length : "base64"}\nSample vector: ${JSON.stringify(Array.isArray(vec) ? vec.slice(0, 8) : vec)}`,
+          );
+        } else if (pgMode === "responses") {
+          setPgOutput(json.output?.[0]?.content?.[0]?.text || "");
+        } else {
+          setPgOutput(json.choices?.[0]?.message?.content || "");
+        }
       } else {
         setPgMeta(metaBase);
         const reader = res.body?.getReader();
@@ -592,13 +816,22 @@ export default function ControlPlaneApp() {
                 if (payload === "[DONE]") continue;
                 try {
                   const parsed = JSON.parse(payload);
-                  const delta = parsed.choices?.[0]?.delta?.content;
+                  const delta =
+                    parsed.choices?.[0]?.delta?.content ??
+                    (parsed.type === "response.output_text.delta" ? parsed.delta : undefined);
                   if (delta) {
                     acc += delta;
                     setPgOutput(acc);
                   }
                   if (parsed.usage) {
                     finalUsage = parsed.usage;
+                  } else if (parsed.type === "response.completed" && parsed.response?.usage) {
+                    const u = parsed.response.usage;
+                    finalUsage = {
+                      prompt_tokens: u.input_tokens ?? 0,
+                      completion_tokens: u.output_tokens ?? 0,
+                      total_tokens: u.total_tokens ?? 0,
+                    };
                   }
                 } catch {
                   // ignore partial JSON frames
@@ -629,6 +862,7 @@ export default function ControlPlaneApp() {
     { id: "playground", label: "Inference Playground", icon: <Play className="h-4 w-4" /> },
     { id: "providers", label: "Providers & Models", icon: <Server className="h-4 w-4" /> },
     { id: "routing", label: "Routing & Budgets", icon: <Sliders className="h-4 w-4" /> },
+    { id: "guardrails", label: "Guardrails & Webhooks", icon: <Shield className="h-4 w-4" /> },
     { id: "keys", label: "Teams & API Keys", icon: <KeyRound className="h-4 w-4" /> },
   ];
 
@@ -852,7 +1086,7 @@ export default function ControlPlaneApp() {
                   <div className="text-[11px] text-zinc-400 flex items-center gap-2">
                     <span className="text-emerald-400 font-mono">{kpis.successRate}% ok</span>
                     <span>•</span>
-                    <span className="font-mono">{kpis.failovers} failovers</span>
+                    <span className="font-mono">{kpis.cacheHitRate}% cache hit</span>
                   </div>
                 </div>
 
@@ -865,7 +1099,7 @@ export default function ControlPlaneApp() {
                     {formatCompact(kpis.tokens)}
                   </div>
                   <div className="text-[11px] text-zinc-400 font-mono">
-                    {models.filter((m) => m.is_enabled).length} enabled model routes
+                    {kpis.guardrailHits} guardrail matches • {models.filter((m) => m.is_enabled).length} routes
                   </div>
                 </div>
 
@@ -1091,7 +1325,20 @@ export default function ControlPlaneApp() {
                               </td>
                               <td className="px-4 py-2.5 text-zinc-400">
                                 {row.routing_strategy}
+                                <span className="ml-1 text-[10px] text-zinc-500">
+                                  [{row.endpoint_type || "chat_completions"}]
+                                </span>
                                 {row.is_streaming ? " (sse)" : ""}
+                                {row.cache_hit && (
+                                  <span className="ml-1.5 text-[10px] px-1 py-0.5 rounded bg-cyan-500/15 text-cyan-300">
+                                    cache HIT
+                                  </span>
+                                )}
+                                {row.guardrail_action && row.guardrail_action !== "none" && (
+                                  <span className="ml-1.5 text-[10px] px-1 py-0.5 rounded bg-violet-500/15 text-violet-300">
+                                    gr:{row.guardrail_action}
+                                  </span>
+                                )}
                               </td>
                               <td className="px-4 py-2.5">
                                 <span
@@ -1140,16 +1387,35 @@ export default function ControlPlaneApp() {
                 onSubmit={handleRunPlayground}
                 className="lg:col-span-2 rounded-xl border border-zinc-800 bg-zinc-900/40 p-5 space-y-4"
               >
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="text-sm font-semibold text-white">
                     OpenAI-Compatible Inference Console
                   </h2>
-                  <span className="text-[11px] font-mono text-zinc-400">
-                    POST /v1/chat/completions
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {(
+                      [
+                        ["chat_completions", "/v1/chat/completions"],
+                        ["responses", "/v1/responses"],
+                        ["embeddings", "/v1/embeddings"],
+                      ] as const
+                    ).map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setPgMode(mode)}
+                        className={`px-2 py-1 rounded text-[11px] font-mono border transition ${
+                          pgMode === mode
+                            ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                            : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                   <div>
                     <label className="block text-[11px] text-zinc-400 mb-1">Logical Model</label>
                     <input
@@ -1189,10 +1455,23 @@ export default function ControlPlaneApp() {
                       <input
                         type="checkbox"
                         checked={pgStream}
+                        disabled={pgMode === "embeddings"}
                         onChange={(e) => setPgStream(e.target.checked)}
                         className="rounded border-zinc-700 bg-zinc-950 text-emerald-500"
                       />
-                      SSE Streaming (`stream: true`)
+                      SSE Streaming
+                    </label>
+                  </div>
+
+                  <div className="flex items-end pb-1.5">
+                    <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={pgCacheBypass}
+                        onChange={(e) => setPgCacheBypass(e.target.checked)}
+                        className="rounded border-zinc-700 bg-zinc-950 text-amber-500"
+                      />
+                      Bypass Cache
                     </label>
                   </div>
                 </div>
@@ -1262,6 +1541,14 @@ export default function ControlPlaneApp() {
                     <div className="flex justify-between py-1.5 border-b border-zinc-800/70">
                       <span className="text-zinc-500">Selected Provider</span>
                       <span className="text-white">{pgMeta.provider || "—"}</span>
+                    </div>
+                    <div className="flex justify-between py-1.5 border-b border-zinc-800/70">
+                      <span className="text-zinc-500">Cache Status</span>
+                      <span className="text-cyan-300">{pgMeta.cacheStatus || "—"}</span>
+                    </div>
+                    <div className="flex justify-between py-1.5 border-b border-zinc-800/70">
+                      <span className="text-zinc-500">Guardrail Action</span>
+                      <span className="text-violet-300">{pgMeta.guardrailAction || "none"}</span>
                     </div>
                     <div className="flex justify-between py-1.5 border-b border-zinc-800/70">
                       <span className="text-zinc-500">Latency</span>
@@ -1527,14 +1814,35 @@ export default function ControlPlaneApp() {
                       className="bg-zinc-950 border border-zinc-800 rounded px-3 py-1.5 text-xs font-mono"
                     />
                   </div>
-                  <label className="inline-flex items-center gap-2 text-xs text-zinc-300">
-                    <input
-                      type="checkbox"
-                      checked={polFallback}
-                      onChange={(e) => setPolFallback(e.target.checked)}
-                    />
-                    Enable automatic circuit-breaker failover
-                  </label>
+                  <div className="flex flex-wrap items-center gap-4">
+                    <label className="inline-flex items-center gap-2 text-xs text-zinc-300">
+                      <input
+                        type="checkbox"
+                        checked={polFallback}
+                        onChange={(e) => setPolFallback(e.target.checked)}
+                      />
+                      Enable automatic circuit-breaker failover
+                    </label>
+                    <label className="inline-flex items-center gap-2 text-xs text-zinc-300">
+                      <input
+                        type="checkbox"
+                        checked={polCacheEnabled}
+                        onChange={(e) => setPolCacheEnabled(e.target.checked)}
+                      />
+                      Enable Redis exact-match cache
+                    </label>
+                    {polCacheEnabled && (
+                      <input
+                        type="number"
+                        min="1"
+                        max="86400"
+                        value={polCacheTtl}
+                        onChange={(e) => setPolCacheTtl(e.target.value)}
+                        placeholder="TTL (sec)"
+                        className="w-28 bg-zinc-950 border border-zinc-800 rounded px-2.5 py-1 text-xs font-mono"
+                      />
+                    )}
+                  </div>
                   <div>
                     <button
                       type="submit"
@@ -1556,7 +1864,8 @@ export default function ControlPlaneApp() {
                         </div>
                         <div className="text-[11px] font-mono text-zinc-500">
                           fallback={String(pol.fallback_enabled)} • max_failovers=
-                          {pol.max_failover_attempts}
+                          {pol.max_failover_attempts} • cache={String(pol.cache_enabled)} (
+                          {pol.cache_ttl_seconds}s)
                         </div>
                       </div>
                       <span className="font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">
@@ -1627,7 +1936,228 @@ export default function ControlPlaneApp() {
             </div>
           )}
 
-          {/* TAB 5: TEAMS & API KEYS */}
+          {/* TAB 5: GUARDRAILS & WEBHOOKS */}
+          {activeTab === "guardrails" && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div className="space-y-4">
+                <form
+                  onSubmit={handleCreateGuardrail}
+                  className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4 space-y-3"
+                >
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-200 flex items-center gap-1.5">
+                    <Shield className="h-3.5 w-3.5 text-violet-400" />
+                    Guardrail Policy (Zero-Dependency Detectors)
+                  </h3>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <input
+                      value={grName}
+                      onChange={(e) => setGrName(e.target.value)}
+                      placeholder="Policy name"
+                      className="bg-zinc-950 border border-zinc-800 rounded px-3 py-1.5 text-xs"
+                      required
+                    />
+                    <select
+                      value={grMode}
+                      onChange={(e) => setGrMode(e.target.value as "audit" | "redact" | "block")}
+                      className="bg-zinc-950 border border-zinc-800 rounded px-3 py-1.5 text-xs"
+                    >
+                      <option value="redact">redact (mask PII/secrets)</option>
+                      <option value="block">block (HTTP 400)</option>
+                      <option value="audit">audit (log metadata)</option>
+                    </select>
+                  </div>
+                  <div className="flex flex-wrap gap-3 text-xs text-zinc-300">
+                    <label className="inline-flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={grPiiEmail}
+                        onChange={(e) => setGrPiiEmail(e.target.checked)}
+                      />
+                      Email
+                    </label>
+                    <label className="inline-flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={grPiiSsn}
+                        onChange={(e) => setGrPiiSsn(e.target.checked)}
+                      />
+                      SSN
+                    </label>
+                    <label className="inline-flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={grPiiCard}
+                        onChange={(e) => setGrPiiCard(e.target.checked)}
+                      />
+                      Card (Luhn)
+                    </label>
+                    <label className="inline-flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={grSecretLeak}
+                        onChange={(e) => setGrSecretLeak(e.target.checked)}
+                      />
+                      API Secret Leaks
+                    </label>
+                    <label className="inline-flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={grApplyOutput}
+                        onChange={(e) => setGrApplyOutput(e.target.checked)}
+                      />
+                      Scan Output
+                    </label>
+                  </div>
+                  <input
+                    value={grBlockedTerms}
+                    onChange={(e) => setGrBlockedTerms(e.target.value)}
+                    placeholder="Comma-separated deny-list terms (optional)"
+                    className="w-full bg-zinc-950 border border-zinc-800 rounded px-3 py-1.5 text-xs font-mono"
+                  />
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1.5 rounded bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs px-3 py-1.5"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Save Guardrail Policy
+                  </button>
+                </form>
+
+                <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 divide-y divide-zinc-800">
+                  {guardrails.map((gp) => (
+                    <div key={gp.id} className="p-3.5 flex items-center justify-between text-xs">
+                      <div>
+                        <div className="font-medium text-white">
+                          {gp.name}{" "}
+                          <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300">
+                            {gp.mode}
+                          </span>
+                        </div>
+                        <div className="text-[11px] font-mono text-zinc-500">
+                          apply_to_output={String(gp.apply_to_output)} • active={String(gp.is_active)}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteGuardrail(gp.id)}
+                        className="inline-flex items-center gap-1 rounded border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-[11px] text-rose-300"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        Delete
+                      </button>
+                    </div>
+                  ))}
+                  {guardrailEvents.slice(0, 5).map((ev) => (
+                    <div key={ev.id} className="p-3 flex items-center justify-between text-[11px] font-mono">
+                      <span className="text-zinc-300">
+                        {ev.direction} • {ev.rule_code} ({ev.match_count} matches)
+                      </span>
+                      <span className="text-violet-300">{ev.action_taken}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-4">
+                {revealedWebhookSecret && (
+                  <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs space-y-1">
+                    <div className="font-medium text-emerald-300">
+                      Webhook Signing Secret (HMAC-SHA256) — Copy now
+                    </div>
+                    <div className="font-mono text-zinc-100 break-all">{revealedWebhookSecret}</div>
+                  </div>
+                )}
+
+                <form
+                  onSubmit={handleCreateWebhook}
+                  className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4 space-y-3"
+                >
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-200 flex items-center gap-1.5">
+                    <Bell className="h-3.5 w-3.5 text-amber-400" />
+                    Register Signed Webhook Endpoint
+                  </h3>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <input
+                      value={whName}
+                      onChange={(e) => setWhName(e.target.value)}
+                      placeholder="Endpoint label"
+                      className="bg-zinc-950 border border-zinc-800 rounded px-3 py-1.5 text-xs"
+                      required
+                    />
+                    <input
+                      value={whUrl}
+                      onChange={(e) => setWhUrl(e.target.value)}
+                      placeholder="https://hooks.example.com/modelmesh"
+                      className="bg-zinc-950 border border-zinc-800 rounded px-3 py-1.5 text-xs font-mono"
+                      required
+                    />
+                  </div>
+                  <input
+                    value={whEvents}
+                    onChange={(e) => setWhEvents(e.target.value)}
+                    placeholder="Subscribed events (comma-separated)"
+                    className="w-full bg-zinc-950 border border-zinc-800 rounded px-3 py-1.5 text-xs font-mono"
+                    required
+                  />
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1.5 rounded bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs px-3 py-1.5"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Add Webhook Endpoint
+                  </button>
+                </form>
+
+                <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 divide-y divide-zinc-800">
+                  {webhooks.map((wh) => (
+                    <div key={wh.id} className="p-3.5 flex items-center justify-between gap-2 text-xs">
+                      <div className="min-w-0">
+                        <div className="font-medium text-white truncate">{wh.name}</div>
+                        <div className="text-[11px] font-mono text-zinc-400 truncate">{wh.url}</div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleTestWebhook(wh.id)}
+                          className="rounded border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 px-2 py-1 text-[11px] text-zinc-200"
+                        >
+                          Test
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteWebhook(wh.id)}
+                          className="rounded border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-[11px] text-rose-300"
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                  {webhookDeliveries.slice(0, 6).map((del) => (
+                    <div key={del.id} className="p-3 flex items-center justify-between text-[11px] font-mono">
+                      <span className="text-zinc-300">
+                        {del.event_type} ({del.attempts}/{del.max_attempts})
+                      </span>
+                      <span
+                        className={
+                          del.status === "succeeded"
+                            ? "text-emerald-400"
+                            : del.status === "failed"
+                              ? "text-rose-400"
+                              : "text-amber-300"
+                        }
+                      >
+                        {del.status}
+                        {del.http_status ? ` (${del.http_status})` : ""}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 6: TEAMS & API KEYS */}
           {activeTab === "keys" && (
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
               <div className="space-y-4">

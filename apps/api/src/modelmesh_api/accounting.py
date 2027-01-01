@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from modelmesh_api.errors import RateLimitExceededError
 from modelmesh_api.orm import Budget, UsageLedger
 from modelmesh_api.repositories import compute_utc_window
+from modelmesh_api.webhooks import evaluate_budget_alerts_in_session
 
 ONE_MILLION = Decimal("1000000")
 USD_QUANTUM = Decimal("0.00000001")
@@ -64,6 +65,10 @@ class UsageSettlementRequest:
     error_code: str | None
     reserved_budget_ids: tuple[UUID, ...]
     reserved_usd: Decimal
+    endpoint_type: str = "chat_completions"
+    cache_hit: bool = False
+    guardrail_action: str = "none"
+    webhook_max_attempts: int = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -225,7 +230,10 @@ async def settle_usage(
             requested_model=payload.requested_model,
             upstream_model=payload.upstream_model,
             routing_strategy=payload.routing_strategy,
+            endpoint_type=payload.endpoint_type,
             is_streaming=payload.is_streaming,
+            cache_hit=payload.cache_hit,
+            guardrail_action=payload.guardrail_action,
             status=payload.status,
             http_status=payload.http_status,
             prompt_tokens=max(0, payload.prompt_tokens),
@@ -264,6 +272,12 @@ async def settle_usage(
             budget.spent_usd = (budget.spent_usd + cost).quantize(
                 USD_QUANTUM, rounding=ROUND_HALF_UP
             )
+        await evaluate_budget_alerts_in_session(
+            session,
+            organization_id=payload.organization_id,
+            budgets=budgets,
+            max_attempts=payload.webhook_max_attempts,
+        )
 
     await session.commit()
     return SettlementResult(created=True, ledger_id=inserted_id)

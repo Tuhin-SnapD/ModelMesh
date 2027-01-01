@@ -44,6 +44,9 @@ class EventPublisher(Protocol):
         ttft_ms: int | None,
         failover_attempts: int,
         error_code: str | None,
+        endpoint_type: str = "chat_completions",
+        cache_hit: bool = False,
+        guardrail_action: str = "none",
     ) -> None: ...
 
     async def publish_usage_recorded(
@@ -63,6 +66,22 @@ class EventPublisher(Protocol):
         total_tokens: int,
         cost_usd: Decimal,
         usage_estimated: bool,
+        endpoint_type: str = "chat_completions",
+        cache_hit: bool = False,
+    ) -> None: ...
+
+    async def publish_guardrail_event(
+        self,
+        *,
+        request_id: str,
+        trace_id: str | None,
+        organization_id: UUID,
+        team_id: UUID | None,
+        policy_id: UUID | None,
+        direction: str,
+        rule_code: str,
+        action_taken: str,
+        match_count: int,
     ) -> None: ...
 
 
@@ -76,6 +95,7 @@ class KafkaEventPublisher:
         self._request_timeout_ms = settings.kafka_request_timeout_ms
         self._requests_topic = settings.kafka_requests_topic
         self._usage_topic = settings.kafka_usage_topic
+        self._guardrails_topic = settings.kafka_guardrails_topic
         self._producer: AIOKafkaProducer | None = None
         self._lock = asyncio.Lock()
 
@@ -147,10 +167,13 @@ class KafkaEventPublisher:
         ttft_ms: int | None,
         failover_attempts: int,
         error_code: str | None,
+        endpoint_type: str = "chat_completions",
+        cache_hit: bool = False,
+        guardrail_action: str = "none",
     ) -> None:
         payload: dict[str, object] = {
             "event_type": "inference.request.completed",
-            "schema_version": 1,
+            "schema_version": 2,
             "request_id": request_id,
             "trace_id": trace_id,
             "organization_id": str(organization_id),
@@ -161,7 +184,10 @@ class KafkaEventPublisher:
             "requested_model": requested_model,
             "upstream_model": upstream_model,
             "routing_strategy": routing_strategy,
+            "endpoint_type": endpoint_type,
             "is_streaming": is_streaming,
+            "cache_hit": cache_hit,
+            "guardrail_action": guardrail_action,
             "status": status,
             "http_status": http_status,
             "latency_ms": latency_ms,
@@ -189,10 +215,12 @@ class KafkaEventPublisher:
         total_tokens: int,
         cost_usd: Decimal,
         usage_estimated: bool,
+        endpoint_type: str = "chat_completions",
+        cache_hit: bool = False,
     ) -> None:
         payload: dict[str, object] = {
             "event_type": "usage.recorded",
-            "schema_version": 1,
+            "schema_version": 2,
             "request_id": request_id,
             "trace_id": trace_id,
             "organization_id": str(organization_id),
@@ -202,6 +230,8 @@ class KafkaEventPublisher:
             "model_id": str(model_id) if model_id else None,
             "requested_model": requested_model,
             "upstream_model": upstream_model,
+            "endpoint_type": endpoint_type,
+            "cache_hit": cache_hit,
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
             "total_tokens": total_tokens,
@@ -210,3 +240,32 @@ class KafkaEventPublisher:
             "timestamp": datetime.now(UTC).isoformat(),
         }
         await self._send(self._usage_topic, str(organization_id), payload)
+
+    async def publish_guardrail_event(
+        self,
+        *,
+        request_id: str,
+        trace_id: str | None,
+        organization_id: UUID,
+        team_id: UUID | None,
+        policy_id: UUID | None,
+        direction: str,
+        rule_code: str,
+        action_taken: str,
+        match_count: int,
+    ) -> None:
+        payload: dict[str, object] = {
+            "event_type": "guardrail.triggered",
+            "schema_version": 1,
+            "request_id": request_id,
+            "trace_id": trace_id,
+            "organization_id": str(organization_id),
+            "team_id": str(team_id) if team_id else None,
+            "policy_id": str(policy_id) if policy_id else None,
+            "direction": direction,
+            "rule_code": rule_code,
+            "action_taken": action_taken,
+            "match_count": match_count,
+            "timestamp": datetime.now(UTC).isoformat(),
+        }
+        await self._send(self._guardrails_topic, str(organization_id), payload)

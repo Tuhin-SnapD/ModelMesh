@@ -2,9 +2,9 @@
 
 [![CI](https://github.com/Tuhin-SnapD/ModelMesh/actions/workflows/ci.yml/badge.svg)](https://github.com/Tuhin-SnapD/ModelMesh/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Status](https://img.shields.io/badge/status-milestone%201-brightgreen.svg)](#repository-structure)
+[![Status](https://img.shields.io/badge/status-milestone%202-brightgreen.svg)](#repository-structure)
 
-**ModelMesh** is an independent AI inference control plane and multi-provider LLM gateway. It sits between your applications and upstream model providers (OpenAI, Anthropic, Ollama) to enforce multi-tenant isolation, API key lifecycles, AES-256-GCM credential protection, intelligent routing (`cost`, `latency`, `balanced`, `priority`), circuit-breaker failover, Redis RPM/TPM rate limiting, exact USD budgets, immutable usage accounting, and full OpenTelemetry/Prometheus observability.
+**ModelMesh** is an independent AI inference control plane and multi-provider LLM gateway. It sits between your applications and upstream model providers (OpenAI, Anthropic, Ollama) to enforce multi-tenant isolation, API key lifecycles, AES-256-GCM credential protection, intelligent routing (`cost`, `latency`, `balanced`, `priority`), Redis exact-match caching, deterministic PII/secret guardrails, circuit-breaker failover, Redis RPM/TPM rate limiting, exact USD budgets with signed webhook alerting, immutable usage accounting, and full OpenTelemetry/Prometheus observability.
 
 ![ModelMesh Control Plane Dashboard](docs/assets/dashboard-overview.png)
 
@@ -15,12 +15,11 @@
 - **Multi-Tenancy & Isolation:** Organization (`organizations`) and Team (`teams`) hierarchy with repository-enforced `organization_id` scoping on every SQL query and Redis key.
 - **API Key Lifecycle:** `mm_live_...` Bearer keys hashed via keyed `HMAC-SHA256`, one-time plaintext reveal on creation/rotation, instant revocation, expiry checks, and per-key RPM/TPM overrides.
 - **Encrypted Provider & Model Registry:** Register OpenAI, Anthropic, and Ollama providers with `AES-256-GCM` encrypted credentials at rest (`v1:...`), SSRF-hardened `base_url` validation (`MODELMESH_ALLOW_PRIVATE_PROVIDER_URLS=false` by default, HTTP redirects disabled), and logical-to-upstream model aliases with `NUMERIC(18, 8)` USD/1M token pricing.
-- **OpenAI-Compatible Inference Gateway:** `GET /v1/models` and `POST /v1/chat/completions` supporting both non-streaming JSON and real-time Server-Sent Events (`stream: true`, `stream_options.include_usage`) across OpenAI, Anthropic (`/v1/messages`), and Ollama (`/api/chat` NDJSON) adapters.
-- **Routing, Circuit Breakers & Safe Failover:** Policy-driven `cost`, `latency` (Redis EWMA), `balanced`, and `priority` routing; Redis-backed `CLOSED -> OPEN -> HALF_OPEN` circuit breakers; automatic failover executed **only before the first SSE response byte** is emitted.
-- **Redis Rate Limiting (Fail-Closed):** Atomic Lua-script RPM and TPM enforcement (`429 rate_limit_exceeded` + `Retry-After`) that fails closed (`503 rate_limiter_unavailable`) on Redis outages by default (`MODELMESH_RATE_LIMIT_FAIL_OPEN=false`).
-- **Concurrency-Safe Budgets & Idempotent Ledger:** UTC `daily`/`monthly` budgets with lazy window rollover, atomic `FOR UPDATE` spend reservations (`reserved_usd`), and idempotent `usage_ledger` settlement keyed by `UNIQUE(request_id)`. When upstream streams omit token counts, deterministic fallback estimation (`max(1, chars // 4)`) is explicitly flagged with `usage_estimated=true`.
-- **Event Streaming & Observability:** Metadata-only Kafka events (`modelmesh.inference.requests.v1`, `modelmesh.usage.recorded.v1`), `structlog` JSON logs with prompt/secret redaction, OpenTelemetry traces -> OTel Collector -> Jaeger, Prometheus `/metrics`, and Grafana provisioning.
-- **Control Plane Dashboard (`apps/dashboard`):** Next.js 15 + React 19 + Tailwind v4 UI for live infrastructure readiness, overview analytics, interactive SSE inference playground, provider/model management, routing/budget configuration, and API key lifecycle operations.
+- **OpenAI-Compatible Inference Gateway:** `GET /v1/models`, `POST /v1/chat/completions`, `POST /v1/responses` (JSON + SSE streaming across OpenAI, Anthropic, and Ollama), and `POST /v1/embeddings` (OpenAI + Ollama with pre-dispatch capability filtering returning `400 model_capability_unsupported` for Anthropic-only tenants).
+- **Redis Exact-Match Inference Cache:** Opt-in per-policy deterministic caching (`HIT` / `MISS` / `BYPASS`) keyed by tenant, endpoint, model, and canonicalized normalized request payload (`temperature in {None, 0.0}`, non-streaming only, `X-ModelMesh-Cache: bypass` skips both reads and writes).
+- **Zero-Dependency Guardrails:** Tenant-configurable `audit`, `redact`, and `block` policies with deterministic email, SSN, Luhn-checked payment card, phone, API secret-leak, deny-list, and max-char detectors (`guardrail_events` metadata audit log + Kafka `modelmesh.guardrail.events.v1` without persisting raw prompts).
+- **Budget Threshold Alerts & Signed Webhooks:** Persisted `webhook_deliveries` outbox (`budget.threshold_reached`, `budget.exhausted`, `circuit.opened`, `guardrail.blocked`) with `HMAC-SHA256` `X-ModelMesh-Signature`, bounded async semaphore concurrency, exponential backoff, and idempotent delivery deduplication.
+- **Control Plane Dashboard (`apps/dashboard`):** Next.js 15 + React 19 + Tailwind v4 UI (`Overview & Ledger`, `Inference Playground` for chat/responses/embeddings, `Providers & Models`, `Routing & Budgets`, `Guardrails & Webhooks`, `Teams & API Keys`) backed by Vitest + React Testing Library automated auth-boundary and UI tests.
 
 ---
 
@@ -31,27 +30,31 @@ ModelMesh/
 ├── .github/workflows/ci.yml              # CI: Ruff, Mypy, Pytest, Compose config, Next.js build
 ├── apps/
 │   ├── api/                              # FastAPI control plane & inference proxy (port 8000)
-│   │   ├── alembic/                      # Async Alembic migrations (20261215_0001 -> 20261225_0002)
+│   │   ├── alembic/                      # Async Alembic migrations (0001 -> 0002 -> 0003)
 │   │   ├── src/modelmesh_api/
-│   │   │   ├── accounting.py             # Decimal USD math, budget reservation & idempotent settlement
+│   │   │   ├── accounting.py             # Decimal USD math, budget reservation & alert triggers
 │   │   │   ├── admin_routes.py           # /v1/admin/* management endpoints
 │   │   │   ├── auth.py                   # Bootstrap admin & tenant API key AuthContext resolution
+│   │   │   ├── cache.py                  # Tenant-isolated Redis exact-match inference cache
 │   │   │   ├── config.py                 # Pydantic settings & Postgres URL assembly
-│   │   │   ├── data_routes.py            # /v1/models & /v1/chat/completions
+│   │   │   ├── data_routes.py            # /v1/models, /v1/chat/completions, /v1/embeddings, /v1/responses
 │   │   │   ├── errors.py                 # OpenAI-compatible error envelope & handlers
 │   │   │   ├── events.py                 # aiokafka metadata event publisher
+│   │   │   ├── guardrails.py             # Zero-dependency deterministic PII/secret/term detectors
 │   │   │   ├── health.py                 # Liveness & readiness dependency probes
-│   │   │   ├── inference.py              # Routing, failover, SSE streaming & settlement pipeline
-│   │   │   ├── main.py                   # FastAPI factory & lifespan wiring
+│   │   │   ├── inference.py              # Chat, Responses & Embeddings execution pipelines
+│   │   │   ├── inference_pipeline.py     # Shared guardrail, cache & circuit webhook helpers
+│   │   │   ├── main.py                   # FastAPI factory, lifespan & webhook worker wiring
 │   │   │   ├── messaging.py              # Redis & Kafka connectivity managers
 │   │   │   ├── middleware.py             # X-Request-ID correlation & Prometheus metrics
 │   │   │   ├── orm.py                    # SQLAlchemy 2.x async ORM models
 │   │   │   ├── providers/                # OpenAI, Anthropic, and Ollama adapters
 │   │   │   ├── repositories.py           # Tenant-isolated SQL repositories
 │   │   │   ├── resilience.py             # Redis Lua RPM/TPM limiter, circuit breakers, EWMA latency
-│   │   │   ├── routing.py                # Cost, latency, balanced, and priority candidate scoring
+│   │   │   ├── routing.py                # Capability filtering + cost/latency/balanced/priority scoring
 │   │   │   ├── schemas_admin.py          # Admin API Pydantic DTOs
-│   │   │   └── security.py               # HMAC-SHA256 key hashing, AES-256-GCM, SSRF validator
+│   │   │   ├── security.py               # HMAC-SHA256 key hashing, AES-256-GCM, SSRF validator
+│   │   │   └── webhooks.py               # Budget alert deduplication & signed webhook outbox dispatcher
 │   │   ├── tests/                        # Unit, security, adapter, and live integration tests
 │   │   ├── alembic.ini
 │   │   ├── Dockerfile
@@ -153,7 +156,8 @@ Open **`http://localhost:3002`** and click **Connect Credentials** to authentica
 | **Operations** | `GET /health/live`, `GET /health/ready`, `GET /metrics` | Unauthenticated |
 | **Tenancy & Keys** | `POST/GET /v1/admin/organizations`, `POST/GET /v1/admin/organizations/{org_id}/teams`, `POST/GET /v1/admin/api-keys`, `POST /v1/admin/api-keys/{key_id}/revoke`, `POST /v1/admin/api-keys/{key_id}/rotate` | Bootstrap admin or `org:admin` |
 | **Registry & Policy** | `POST/GET /v1/admin/providers`, `PATCH /v1/admin/providers/{id}`, `POST/GET /v1/admin/models`, `PATCH /v1/admin/models/{id}`, `POST/GET /v1/admin/routing-policies`, `POST/GET /v1/admin/budgets`, `GET /v1/admin/usage` | Bootstrap admin or `org:admin` |
-| **Inference (OpenAI)** | `GET /v1/models`, `POST /v1/chat/completions` (`stream=false` & `stream=true`) | `inference:execute` API key |
+| **Guardrails & Webhooks** | `POST/GET/PATCH/DELETE /v1/admin/organizations/{org_id}/guardrails`, `GET .../guardrail-events`, `POST/GET/PATCH/DELETE .../webhooks`, `GET .../webhook-deliveries`, `POST .../webhooks/{id}/test` | Bootstrap admin or `org:admin` |
+| **Inference (OpenAI)** | `GET /v1/models`, `POST /v1/chat/completions`, `POST /v1/responses` (JSON & SSE), `POST /v1/embeddings` | `inference:execute` API key |
 
 ---
 
@@ -171,12 +175,12 @@ uv run --no-sync pytest -m "not integration" -v
 uv run --no-sync pytest -v
 
 # Migration round-trip & Docker Compose validation
-uv run --no-sync alembic -c apps/api/alembic.ini downgrade 20261215_0001
+uv run --no-sync alembic -c apps/api/alembic.ini downgrade 20261225_0002
 uv run --no-sync alembic -c apps/api/alembic.ini upgrade head
 docker-compose config -q
 
-# Dashboard typecheck & production build
-cd apps/dashboard; pnpm lint; pnpm build
+# Dashboard typecheck, Vitest suite & production build
+cd apps/dashboard; pnpm lint; pnpm test; pnpm build
 ```
 
 ---
@@ -185,5 +189,7 @@ cd apps/dashboard; pnpm lint; pnpm build
 
 - [MM-ARCH-001](docs/architecture/MM-ARCH-001.md) — Milestone 0 architecture baseline
 - [MM-M1-SPEC-001](docs/architecture/MM-M1-SPEC-001.md) — Milestone 1 approved specification
+- [MM-M2-SPEC-001](docs/architecture/MM-M2-SPEC-001.md) — Milestone 2 locked specification
 - [Milestone 0 Implementation Report](docs/milestone-0-implementation-report.md)
 - [Milestone 1 Implementation Report](docs/milestone-1-implementation-report.md)
+- [Milestone 2 Implementation Report](docs/milestone-2-implementation-report.md)

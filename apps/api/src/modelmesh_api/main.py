@@ -1,5 +1,7 @@
 """FastAPI application factory and lifespan management."""
 
+import asyncio
+import contextlib
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -12,6 +14,7 @@ from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
 
 from modelmesh_api import __version__
 from modelmesh_api.admin_routes import admin_router
+from modelmesh_api.cache import InferenceCache
 from modelmesh_api.config import Settings, get_settings
 from modelmesh_api.data_routes import data_router
 from modelmesh_api.db import DatabaseManager
@@ -22,6 +25,7 @@ from modelmesh_api.messaging import KafkaManager, RedisManager
 from modelmesh_api.middleware import CorrelationAndMetricsMiddleware
 from modelmesh_api.resilience import CircuitBreakerStore, LatencyTracker, RedisRateLimiter
 from modelmesh_api.routes import router
+from modelmesh_api.webhooks import WebhookDispatcher
 from modelmesh_common.logging import configure_logging
 from modelmesh_common.telemetry import configure_telemetry, shutdown_telemetry
 
@@ -94,6 +98,32 @@ def create_app(
         application.state.latency_tracker = LatencyTracker(
             redis_client  # type: ignore[arg-type]
         )
+        application.state.inference_cache = (
+            InferenceCache(redis_client) if redis_client is not None else None
+        )
+        webhook_dispatcher = WebhookDispatcher(resolved_settings, client)
+        application.state.webhook_dispatcher = webhook_dispatcher
+
+        webhook_task: asyncio.Task[None] | None = None
+        if resolved_settings.webhook_enabled and isinstance(db, DatabaseManager):
+            stop_event = asyncio.Event()
+
+            async def _webhook_worker() -> None:
+                while not stop_event.is_set():
+                    try:
+                        await webhook_dispatcher.dispatch_due_deliveries(db.session_factory)
+                    except Exception as exc:
+                        logger.warning(
+                            "webhook_dispatcher_tick_failed",
+                            error_type=type(exc).__name__,
+                        )
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(
+                            stop_event.wait(),
+                            timeout=resolved_settings.webhook_poll_interval_seconds,
+                        )
+
+            webhook_task = asyncio.create_task(_webhook_worker())
 
         if isinstance(db, DatabaseManager):
             _configure_backend_instrumentation(db, resolved_settings)
@@ -107,6 +137,11 @@ def create_app(
         try:
             yield
         finally:
+            if webhook_task is not None:
+                stop_event.set()
+                webhook_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await webhook_task
             await publisher.close()
             if owned_http:
                 await client.aclose()

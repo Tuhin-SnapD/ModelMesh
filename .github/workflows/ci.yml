@@ -72,5 +72,8 @@ jobs:
       - name: Typecheck dashboard
         run: pnpm lint
 
+      - name: Run dashboard automated tests
+        run: pnpm test
+
       - name: Build dashboard
         run: pnpm build

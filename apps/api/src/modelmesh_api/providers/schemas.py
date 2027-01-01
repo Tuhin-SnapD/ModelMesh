@@ -49,6 +49,36 @@ class NormalizedChatChunk(BaseModel):
     usage: NormalizedUsage | None = None
 
 
+class NormalizedEmbeddingRequest(BaseModel):
+    model: str
+    inputs: list[str]
+    encoding_format: Literal["float", "base64"] | None = None
+    dimensions: int | None = None
+
+
+class NormalizedEmbeddingItem(BaseModel):
+    index: int
+    embedding: list[float] | str
+
+
+class NormalizedEmbeddingResponse(BaseModel):
+    model: str
+    data: list[NormalizedEmbeddingItem]
+    prompt_tokens: int
+    total_tokens: int
+    usage_estimated: bool = False
+
+
+class NormalizedResponsesRequest(BaseModel):
+    model: str
+    messages: list[NormalizedMessage]
+    instructions: str | None = None
+    temperature: float | None = None
+    max_output_tokens: int | None = None
+    top_p: float | None = None
+    stream: bool = False
+
+
 @dataclass(frozen=True, slots=True)
 class ResolvedProvider:
     """Runtime provider details with decrypted credential in memory only."""
@@ -148,5 +178,23 @@ class ProviderAdapter(Protocol):
     def stream_chat_completion(
         self,
         request: NormalizedChatRequest,
+        provider: ResolvedProvider,
+    ) -> AsyncIterator[NormalizedChatChunk]: ...
+
+    async def create_embeddings(
+        self,
+        request: NormalizedEmbeddingRequest,
+        provider: ResolvedProvider,
+    ) -> NormalizedEmbeddingResponse: ...
+
+    async def create_response(
+        self,
+        request: NormalizedResponsesRequest,
+        provider: ResolvedProvider,
+    ) -> NormalizedChatResponse: ...
+
+    def stream_response(
+        self,
+        request: NormalizedResponsesRequest,
         provider: ResolvedProvider,
     ) -> AsyncIterator[NormalizedChatChunk]: ...

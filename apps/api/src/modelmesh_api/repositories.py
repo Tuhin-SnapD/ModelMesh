@@ -1,5 +1,6 @@
 """Tenant-isolated database repositories for control-plane entities."""
 
+import secrets
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -13,16 +14,22 @@ from modelmesh_api.errors import BadRequestError, ConflictError, NotFoundError
 from modelmesh_api.orm import (
     ApiKey,
     Budget,
+    GuardrailEvent,
+    GuardrailPolicy,
     ModelCatalog,
     Organization,
     Provider,
     RoutingPolicy,
     Team,
     UsageLedger,
+    WebhookDelivery,
+    WebhookEndpoint,
 )
 from modelmesh_api.schemas_admin import (
     ApiKeyCreate,
     BudgetCreate,
+    GuardrailPolicyCreate,
+    GuardrailPolicyUpdate,
     ModelCreate,
     ModelUpdate,
     OrganizationCreate,
@@ -30,6 +37,8 @@ from modelmesh_api.schemas_admin import (
     ProviderUpdate,
     RoutingPolicyUpsert,
     TeamCreate,
+    WebhookEndpointCreate,
+    WebhookEndpointUpdate,
 )
 from modelmesh_api.security import SecretCipher, generate_api_key, validate_provider_base_url
 
@@ -392,6 +401,8 @@ async def upsert_routing_policy(
         existing.fallback_enabled = payload.fallback_enabled
         existing.max_failover_attempts = payload.max_failover_attempts
         existing.weights_json = payload.weights_json
+        existing.cache_enabled = payload.cache_enabled
+        existing.cache_ttl_seconds = payload.cache_ttl_seconds
         await _commit_or_conflict(session, "Routing policy conflict.")
         await session.refresh(existing)
         return existing
@@ -405,6 +416,8 @@ async def upsert_routing_policy(
         fallback_enabled=payload.fallback_enabled,
         max_failover_attempts=payload.max_failover_attempts,
         weights_json=payload.weights_json,
+        cache_enabled=payload.cache_enabled,
+        cache_ttl_seconds=payload.cache_ttl_seconds,
     )
     session.add(policy)
     await _commit_or_conflict(session, "Routing policy conflict.")
@@ -507,4 +520,220 @@ async def list_usage_ledger(
     if team_id is not None:
         stmt = stmt.where(UsageLedger.team_id == team_id)
     stmt = stmt.order_by(UsageLedger.created_at.desc()).limit(limit).offset(offset)
+    return list((await session.scalars(stmt)).all())
+
+
+async def create_guardrail_policy(
+    session: AsyncSession,
+    organization_id: UUID,
+    payload: GuardrailPolicyCreate,
+) -> GuardrailPolicy:
+    await get_organization(session, organization_id)
+    await _assert_team_in_org(session, organization_id, payload.team_id)
+    policy = GuardrailPolicy(
+        organization_id=organization_id,
+        team_id=payload.team_id,
+        name=payload.name,
+        mode=payload.mode,
+        apply_to_output=payload.apply_to_output,
+        rules_json=payload.rules_json,
+        is_active=payload.is_active,
+    )
+    session.add(policy)
+    await _commit_or_conflict(
+        session, "An active guardrail policy already exists for this tenant scope."
+    )
+    await session.refresh(policy)
+    return policy
+
+
+async def list_guardrail_policies(
+    session: AsyncSession, organization_id: UUID
+) -> list[GuardrailPolicy]:
+    stmt = (
+        select(GuardrailPolicy)
+        .where(GuardrailPolicy.organization_id == organization_id)
+        .order_by(GuardrailPolicy.created_at.desc())
+    )
+    return list((await session.scalars(stmt)).all())
+
+
+async def update_guardrail_policy(
+    session: AsyncSession,
+    organization_id: UUID,
+    policy_id: UUID,
+    payload: GuardrailPolicyUpdate,
+) -> GuardrailPolicy:
+    stmt = select(GuardrailPolicy).where(
+        GuardrailPolicy.id == policy_id,
+        GuardrailPolicy.organization_id == organization_id,
+    )
+    policy = await session.scalar(stmt)
+    if policy is None:
+        raise NotFoundError("Guardrail policy not found.")
+    if payload.name is not None:
+        policy.name = payload.name
+    if payload.mode is not None:
+        policy.mode = payload.mode
+    if payload.apply_to_output is not None:
+        policy.apply_to_output = payload.apply_to_output
+    if payload.rules_json is not None:
+        policy.rules_json = payload.rules_json
+    if payload.is_active is not None:
+        policy.is_active = payload.is_active
+    await _commit_or_conflict(session, "Active guardrail policy conflict for this scope.")
+    await session.refresh(policy)
+    return policy
+
+
+async def delete_guardrail_policy(
+    session: AsyncSession,
+    organization_id: UUID,
+    policy_id: UUID,
+) -> None:
+    stmt = select(GuardrailPolicy).where(
+        GuardrailPolicy.id == policy_id,
+        GuardrailPolicy.organization_id == organization_id,
+    )
+    policy = await session.scalar(stmt)
+    if policy is None:
+        raise NotFoundError("Guardrail policy not found.")
+    await session.delete(policy)
+    await session.commit()
+
+
+async def resolve_effective_guardrail_policy(
+    session: AsyncSession,
+    organization_id: UUID,
+    team_id: UUID | None,
+) -> GuardrailPolicy | None:
+    stmt = select(GuardrailPolicy).where(
+        GuardrailPolicy.organization_id == organization_id,
+        GuardrailPolicy.is_active.is_(True),
+    )
+    policies = list((await session.scalars(stmt)).all())
+    if team_id is not None:
+        for p in policies:
+            if p.team_id == team_id:
+                return p
+    for p in policies:
+        if p.team_id is None:
+            return p
+    return None
+
+
+async def list_guardrail_events(
+    session: AsyncSession,
+    organization_id: UUID,
+    *,
+    limit: int = 100,
+    offset: int = 0,
+) -> list[GuardrailEvent]:
+    stmt = (
+        select(GuardrailEvent)
+        .where(GuardrailEvent.organization_id == organization_id)
+        .order_by(GuardrailEvent.created_at.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    return list((await session.scalars(stmt)).all())
+
+
+async def create_webhook_endpoint(
+    session: AsyncSession,
+    organization_id: UUID,
+    payload: WebhookEndpointCreate,
+    settings: Settings,
+) -> tuple[WebhookEndpoint, str]:
+    await get_organization(session, organization_id)
+    clean_url = validate_provider_base_url(
+        payload.url, allow_private=settings.allow_private_provider_urls
+    )
+    raw_secret = payload.secret or f"whsec_{secrets.token_urlsafe(24)}"
+    encrypted_secret = SecretCipher(settings.encryption_key).encrypt(raw_secret)
+    endpoint = WebhookEndpoint(
+        organization_id=organization_id,
+        name=payload.name,
+        url=clean_url,
+        encrypted_secret=encrypted_secret,
+        subscribed_events=list(payload.subscribed_events),
+        is_enabled=payload.is_enabled,
+    )
+    session.add(endpoint)
+    await _commit_or_conflict(session, "Webhook endpoint name already exists in organization.")
+    await session.refresh(endpoint)
+    return endpoint, raw_secret
+
+
+async def list_webhook_endpoints(
+    session: AsyncSession, organization_id: UUID
+) -> list[WebhookEndpoint]:
+    stmt = (
+        select(WebhookEndpoint)
+        .where(WebhookEndpoint.organization_id == organization_id)
+        .order_by(WebhookEndpoint.created_at.desc())
+    )
+    return list((await session.scalars(stmt)).all())
+
+
+async def get_webhook_endpoint(
+    session: AsyncSession, organization_id: UUID, webhook_id: UUID
+) -> WebhookEndpoint:
+    stmt = select(WebhookEndpoint).where(
+        WebhookEndpoint.id == webhook_id,
+        WebhookEndpoint.organization_id == organization_id,
+    )
+    endpoint = await session.scalar(stmt)
+    if endpoint is None:
+        raise NotFoundError("Webhook endpoint not found.")
+    return endpoint
+
+
+async def update_webhook_endpoint(
+    session: AsyncSession,
+    organization_id: UUID,
+    webhook_id: UUID,
+    payload: WebhookEndpointUpdate,
+    settings: Settings,
+) -> WebhookEndpoint:
+    endpoint = await get_webhook_endpoint(session, organization_id, webhook_id)
+    if payload.url is not None:
+        endpoint.url = validate_provider_base_url(
+            payload.url, allow_private=settings.allow_private_provider_urls
+        )
+    if payload.secret is not None:
+        endpoint.encrypted_secret = SecretCipher(settings.encryption_key).encrypt(payload.secret)
+    if payload.subscribed_events is not None:
+        endpoint.subscribed_events = list(payload.subscribed_events)
+    if payload.is_enabled is not None:
+        endpoint.is_enabled = payload.is_enabled
+    await _commit_or_conflict(session, "Webhook endpoint update conflict.")
+    await session.refresh(endpoint)
+    return endpoint
+
+
+async def delete_webhook_endpoint(
+    session: AsyncSession,
+    organization_id: UUID,
+    webhook_id: UUID,
+) -> None:
+    endpoint = await get_webhook_endpoint(session, organization_id, webhook_id)
+    await session.delete(endpoint)
+    await session.commit()
+
+
+async def list_webhook_deliveries(
+    session: AsyncSession,
+    organization_id: UUID,
+    *,
+    limit: int = 100,
+    offset: int = 0,
+) -> list[WebhookDelivery]:
+    stmt = (
+        select(WebhookDelivery)
+        .where(WebhookDelivery.organization_id == organization_id)
+        .order_by(WebhookDelivery.created_at.desc())
+        .limit(limit)
+        .offset(offset)
+    )
     return list((await session.scalars(stmt)).all())

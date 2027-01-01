@@ -54,6 +54,27 @@ KAFKA_PUBLISH_FAILURES_TOTAL = Counter(
     registry=METRICS_REGISTRY,
 )
 
+CACHE_OPERATIONS_TOTAL = Counter(
+    "modelmesh_cache_operations_total",
+    "Total inference cache lookup outcomes",
+    labelnames=("endpoint_type", "outcome"),
+    registry=METRICS_REGISTRY,
+)
+
+GUARDRAIL_EVENTS_TOTAL = Counter(
+    "modelmesh_guardrail_events_total",
+    "Total guardrail rule matches executed",
+    labelnames=("direction", "action_taken", "rule_code"),
+    registry=METRICS_REGISTRY,
+)
+
+WEBHOOK_DELIVERIES_TOTAL = Counter(
+    "modelmesh_webhook_deliveries_total",
+    "Total webhook delivery outbox outcomes",
+    labelnames=("event_type", "status"),
+    registry=METRICS_REGISTRY,
+)
+
 
 def _extract_request_id(scope: Scope) -> str:
     headers: list[tuple[bytes, bytes]] = list(scope.get("headers", []))

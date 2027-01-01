@@ -86,6 +86,8 @@ export interface RoutingPolicy {
   fallback_enabled: boolean;
   max_failover_attempts: number;
   weights_json: Record<string, number>;
+  cache_enabled: boolean;
+  cache_ttl_seconds: number;
   is_active: boolean;
   created_at: string;
   updated_at: string;
@@ -120,7 +122,10 @@ export interface UsageLedgerItem {
   requested_model: string;
   upstream_model: string | null;
   routing_strategy: string;
+  endpoint_type: "chat_completions" | "embeddings" | "responses";
   is_streaming: boolean;
+  cache_hit: boolean;
+  guardrail_action: "none" | "audit" | "redact" | "block";
   status: string;
   http_status: number;
   prompt_tokens: number;
@@ -133,4 +138,61 @@ export interface UsageLedgerItem {
   failover_attempts: number;
   error_code: string | null;
   created_at: string;
+}
+
+export interface GuardrailPolicyItem {
+  id: string;
+  organization_id: string;
+  team_id: string | null;
+  name: string;
+  mode: "audit" | "redact" | "block";
+  apply_to_output: boolean;
+  rules_json: Record<string, unknown>;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GuardrailEventItem {
+  id: string;
+  request_id: string;
+  organization_id: string;
+  team_id: string | null;
+  policy_id: string | null;
+  direction: "input" | "output";
+  rule_code: string;
+  action_taken: "audit" | "redact" | "block";
+  match_count: number;
+  created_at: string;
+}
+
+export interface WebhookEndpointItem {
+  id: string;
+  organization_id: string;
+  name: string;
+  url: string;
+  has_secret: boolean;
+  subscribed_events: string[];
+  is_enabled: boolean;
+  created_at: string;
+  updated_at: string;
+  signing_secret?: string;
+}
+
+export interface WebhookDeliveryItem {
+  id: string;
+  organization_id: string;
+  webhook_endpoint_id: string;
+  idempotency_key: string;
+  event_type: string;
+  payload_json: Record<string, unknown>;
+  status: "pending" | "succeeded" | "failed";
+  attempts: number;
+  max_attempts: number;
+  http_status: number | null;
+  last_error: string | null;
+  next_attempt_at: string | null;
+  delivered_at: string | null;
+  created_at: string;
+  updated_at: string;
 }

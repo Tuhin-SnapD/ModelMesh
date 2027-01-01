@@ -169,6 +169,8 @@ class RoutingPolicyUpsert(BaseModel):
     weights_json: dict[str, float] = Field(
         default_factory=lambda: {"cost": 0.45, "latency": 0.45, "error": 0.10}
     )
+    cache_enabled: bool = False
+    cache_ttl_seconds: int = Field(default=300, ge=1, le=86400)
 
 
 class RoutingPolicyResponse(BaseModel):
@@ -183,6 +185,8 @@ class RoutingPolicyResponse(BaseModel):
     fallback_enabled: bool
     max_failover_attempts: int
     weights_json: dict[str, float]
+    cache_enabled: bool
+    cache_ttl_seconds: int
     is_active: bool
     created_at: datetime
     updated_at: datetime
@@ -249,7 +253,10 @@ class UsageLedgerResponse(BaseModel):
     requested_model: str
     upstream_model: str | None
     routing_strategy: str
+    endpoint_type: str
     is_streaming: bool
+    cache_hit: bool
+    guardrail_action: str
     status: str
     http_status: int
     prompt_tokens: int
@@ -262,3 +269,134 @@ class UsageLedgerResponse(BaseModel):
     failover_attempts: int
     error_code: str | None
     created_at: datetime
+
+
+class GuardrailPolicyCreate(BaseModel):
+    team_id: UUID | None = None
+    name: str = Field(min_length=1, max_length=128)
+    mode: Literal["audit", "redact", "block"] = "audit"
+    apply_to_output: bool = False
+    rules_json: dict[str, Any] = Field(
+        default_factory=lambda: {
+            "pii_email": True,
+            "pii_ssn": True,
+            "pii_credit_card": True,
+            "pii_phone": False,
+            "secret_leak": True,
+            "blocked_terms": [],
+        }
+    )
+    is_active: bool = True
+
+
+class GuardrailPolicyUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    mode: Literal["audit", "redact", "block"] | None = None
+    apply_to_output: bool | None = None
+    rules_json: dict[str, Any] | None = None
+    is_active: bool | None = None
+
+
+class GuardrailPolicyResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    organization_id: UUID
+    team_id: UUID | None
+    name: str
+    mode: Literal["audit", "redact", "block"]
+    apply_to_output: bool
+    rules_json: dict[str, Any]
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class GuardrailEventResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    request_id: str
+    organization_id: UUID
+    team_id: UUID | None
+    policy_id: UUID | None
+    direction: Literal["input", "output"]
+    rule_code: str
+    action_taken: Literal["audit", "redact", "block"]
+    match_count: int
+    created_at: datetime
+
+
+WebhookEventType = Literal[
+    "budget.threshold_reached",
+    "budget.exhausted",
+    "circuit.opened",
+    "guardrail.blocked",
+    "webhook.test",
+    "*",
+]
+
+
+def _default_webhook_events() -> list[WebhookEventType]:
+    return ["budget.threshold_reached", "budget.exhausted"]
+
+
+class WebhookEndpointCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    url: str = Field(min_length=1, max_length=512)
+    secret: str | None = Field(default=None, min_length=8, max_length=256)
+    subscribed_events: list[WebhookEventType] = Field(
+        default_factory=_default_webhook_events,
+        min_length=1,
+    )
+    is_enabled: bool = True
+
+
+class WebhookEndpointUpdate(BaseModel):
+    url: str | None = Field(default=None, min_length=1, max_length=512)
+    secret: str | None = Field(default=None, min_length=8, max_length=256)
+    subscribed_events: list[WebhookEventType] | None = Field(default=None, min_length=1)
+    is_enabled: bool | None = None
+
+
+class WebhookEndpointResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    organization_id: UUID
+    name: str
+    url: str
+    has_secret: bool
+    subscribed_events: list[str]
+    is_enabled: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class WebhookEndpointCreatedResponse(WebhookEndpointResponse):
+    signing_secret: str
+
+
+class WebhookDeliveryResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    organization_id: UUID
+    webhook_endpoint_id: UUID
+    idempotency_key: str
+    event_type: str
+    payload_json: dict[str, Any]
+    status: Literal["pending", "succeeded", "failed"]
+    attempts: int
+    max_attempts: int
+    http_status: int | None
+    last_error: str | None
+    next_attempt_at: datetime | None
+    delivered_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class WebhookTestResponse(BaseModel):
+    delivery_id: UUID
+    status: Literal["pending"]

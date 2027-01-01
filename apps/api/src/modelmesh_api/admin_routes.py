@@ -1,9 +1,12 @@
 """Control-plane management API endpoints (/v1/admin/*)."""
 
+import uuid
+from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from modelmesh_api import repositories as repo
@@ -15,13 +18,17 @@ from modelmesh_api.auth import (
     require_org_admin,
 )
 from modelmesh_api.config import Settings
-from modelmesh_api.orm import Provider
+from modelmesh_api.orm import Provider, WebhookDelivery, WebhookEndpoint
 from modelmesh_api.schemas_admin import (
     ApiKeyCreate,
     ApiKeyCreatedResponse,
     ApiKeyResponse,
     BudgetCreate,
     BudgetResponse,
+    GuardrailEventResponse,
+    GuardrailPolicyCreate,
+    GuardrailPolicyResponse,
+    GuardrailPolicyUpdate,
     ModelCreate,
     ModelResponse,
     ModelUpdate,
@@ -35,6 +42,12 @@ from modelmesh_api.schemas_admin import (
     TeamCreate,
     TeamResponse,
     UsageLedgerResponse,
+    WebhookDeliveryResponse,
+    WebhookEndpointCreate,
+    WebhookEndpointCreatedResponse,
+    WebhookEndpointResponse,
+    WebhookEndpointUpdate,
+    WebhookTestResponse,
 )
 
 admin_router = APIRouter(prefix="/v1/admin", tags=["admin"])
@@ -53,6 +66,20 @@ def _to_provider_response(provider: Provider) -> ProviderResponse:
         status=provider.status,
         created_at=provider.created_at,
         updated_at=provider.updated_at,
+    )
+
+
+def _to_webhook_response(endpoint: WebhookEndpoint) -> WebhookEndpointResponse:
+    return WebhookEndpointResponse(
+        id=endpoint.id,
+        organization_id=endpoint.organization_id,
+        name=endpoint.name,
+        url=endpoint.url,
+        has_secret=bool(endpoint.encrypted_secret),
+        subscribed_events=list(endpoint.subscribed_events or []),
+        is_enabled=endpoint.is_enabled,
+        created_at=endpoint.created_at,
+        updated_at=endpoint.updated_at,
     )
 
 
@@ -353,3 +380,214 @@ async def list_usage_endpoint(
         offset=offset,
     )
     return [UsageLedgerResponse.model_validate(row) for row in rows]
+
+
+@admin_router.post(
+    "/organizations/{org_id}/guardrails",
+    response_model=GuardrailPolicyResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_guardrail_endpoint(
+    org_id: UUID,
+    payload: GuardrailPolicyCreate,
+    auth: Annotated[AuthContext, Depends(require_org_admin)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> GuardrailPolicyResponse:
+    scoped_org_id = enforce_tenant_scope(auth, org_id)
+    policy = await repo.create_guardrail_policy(session, scoped_org_id, payload)
+    return GuardrailPolicyResponse.model_validate(policy)
+
+
+@admin_router.get(
+    "/organizations/{org_id}/guardrails",
+    response_model=list[GuardrailPolicyResponse],
+)
+async def list_guardrails_endpoint(
+    org_id: UUID,
+    auth: Annotated[AuthContext, Depends(require_org_admin)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> list[GuardrailPolicyResponse]:
+    scoped_org_id = enforce_tenant_scope(auth, org_id)
+    policies = await repo.list_guardrail_policies(session, scoped_org_id)
+    return [GuardrailPolicyResponse.model_validate(p) for p in policies]
+
+
+@admin_router.patch(
+    "/organizations/{org_id}/guardrails/{policy_id}",
+    response_model=GuardrailPolicyResponse,
+)
+async def update_guardrail_endpoint(
+    org_id: UUID,
+    policy_id: UUID,
+    payload: GuardrailPolicyUpdate,
+    auth: Annotated[AuthContext, Depends(require_org_admin)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> GuardrailPolicyResponse:
+    scoped_org_id = enforce_tenant_scope(auth, org_id)
+    policy = await repo.update_guardrail_policy(session, scoped_org_id, policy_id, payload)
+    return GuardrailPolicyResponse.model_validate(policy)
+
+
+@admin_router.delete(
+    "/organizations/{org_id}/guardrails/{policy_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def delete_guardrail_endpoint(
+    org_id: UUID,
+    policy_id: UUID,
+    auth: Annotated[AuthContext, Depends(require_org_admin)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> Response:
+    scoped_org_id = enforce_tenant_scope(auth, org_id)
+    await repo.delete_guardrail_policy(session, scoped_org_id, policy_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@admin_router.get(
+    "/organizations/{org_id}/guardrail-events",
+    response_model=list[GuardrailEventResponse],
+)
+async def list_guardrail_events_endpoint(
+    org_id: UUID,
+    auth: Annotated[AuthContext, Depends(require_org_admin)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[GuardrailEventResponse]:
+    scoped_org_id = enforce_tenant_scope(auth, org_id)
+    events = await repo.list_guardrail_events(
+        session, scoped_org_id, limit=limit, offset=offset
+    )
+    return [GuardrailEventResponse.model_validate(e) for e in events]
+
+
+@admin_router.post(
+    "/organizations/{org_id}/webhooks",
+    response_model=WebhookEndpointCreatedResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_webhook_endpoint(
+    org_id: UUID,
+    payload: WebhookEndpointCreate,
+    request: Request,
+    auth: Annotated[AuthContext, Depends(require_org_admin)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> WebhookEndpointCreatedResponse:
+    scoped_org_id = enforce_tenant_scope(auth, org_id)
+    settings: Settings = request.app.state.settings
+    endpoint, secret = await repo.create_webhook_endpoint(
+        session, scoped_org_id, payload, settings
+    )
+    base = _to_webhook_response(endpoint)
+    return WebhookEndpointCreatedResponse(**base.model_dump(), signing_secret=secret)
+
+
+@admin_router.get(
+    "/organizations/{org_id}/webhooks",
+    response_model=list[WebhookEndpointResponse],
+)
+async def list_webhooks_endpoint(
+    org_id: UUID,
+    auth: Annotated[AuthContext, Depends(require_org_admin)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> list[WebhookEndpointResponse]:
+    scoped_org_id = enforce_tenant_scope(auth, org_id)
+    endpoints = await repo.list_webhook_endpoints(session, scoped_org_id)
+    return [_to_webhook_response(ep) for ep in endpoints]
+
+
+@admin_router.patch(
+    "/organizations/{org_id}/webhooks/{webhook_id}",
+    response_model=WebhookEndpointResponse,
+)
+async def update_webhook_endpoint(
+    org_id: UUID,
+    webhook_id: UUID,
+    payload: WebhookEndpointUpdate,
+    request: Request,
+    auth: Annotated[AuthContext, Depends(require_org_admin)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> WebhookEndpointResponse:
+    scoped_org_id = enforce_tenant_scope(auth, org_id)
+    settings: Settings = request.app.state.settings
+    endpoint = await repo.update_webhook_endpoint(
+        session, scoped_org_id, webhook_id, payload, settings
+    )
+    return _to_webhook_response(endpoint)
+
+
+@admin_router.delete(
+    "/organizations/{org_id}/webhooks/{webhook_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def delete_webhook_endpoint(
+    org_id: UUID,
+    webhook_id: UUID,
+    auth: Annotated[AuthContext, Depends(require_org_admin)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> Response:
+    scoped_org_id = enforce_tenant_scope(auth, org_id)
+    await repo.delete_webhook_endpoint(session, scoped_org_id, webhook_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@admin_router.get(
+    "/organizations/{org_id}/webhook-deliveries",
+    response_model=list[WebhookDeliveryResponse],
+)
+async def list_webhook_deliveries_endpoint(
+    org_id: UUID,
+    auth: Annotated[AuthContext, Depends(require_org_admin)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[WebhookDeliveryResponse]:
+    scoped_org_id = enforce_tenant_scope(auth, org_id)
+    deliveries = await repo.list_webhook_deliveries(
+        session, scoped_org_id, limit=limit, offset=offset
+    )
+    return [WebhookDeliveryResponse.model_validate(d) for d in deliveries]
+
+
+@admin_router.post(
+    "/organizations/{org_id}/webhooks/{webhook_id}/test",
+    response_model=WebhookTestResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def test_webhook_endpoint(
+    org_id: UUID,
+    webhook_id: UUID,
+    request: Request,
+    auth: Annotated[AuthContext, Depends(require_org_admin)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> WebhookTestResponse:
+    scoped_org_id = enforce_tenant_scope(auth, org_id)
+    settings: Settings = request.app.state.settings
+    endpoint = await repo.get_webhook_endpoint(session, scoped_org_id, webhook_id)
+    now = datetime.now(UTC)
+    delivery_id = uuid.uuid4()
+    stmt = (
+        pg_insert(WebhookDelivery)
+        .values(
+            id=delivery_id,
+            organization_id=scoped_org_id,
+            webhook_endpoint_id=endpoint.id,
+            idempotency_key=f"webhook.test:{delivery_id}",
+            event_type="webhook.test",
+            payload_json={
+                "event_type": "webhook.test",
+                "organization_id": str(scoped_org_id),
+                "webhook_endpoint_id": str(endpoint.id),
+                "triggered_at": now.isoformat(),
+            },
+            status="pending",
+            attempts=0,
+            max_attempts=settings.webhook_max_attempts,
+            next_attempt_at=now,
+        )
+        .returning(WebhookDelivery.id)
+    )
+    created_id = await session.scalar(stmt)
+    await session.commit()
+    assert created_id is not None
+    return WebhookTestResponse(delivery_id=created_id, status="pending")
